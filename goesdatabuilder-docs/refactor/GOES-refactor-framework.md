@@ -338,7 +338,17 @@ B(s_k) = (g, k)     time_g[k] = t(s_k)     Z[g, f, k, i, j] = N[s_k, f, i, j]
 - **Space.** A collection can span several groups. An identical array shape does not establish geographic alignment. A change in flag definitions can also require a separate group on the same grid. Resolve native locations per geometry. Return a native window with a centre-inclusion mask for a geographic box. Test POINT, SERIES, BOX, DOMAIN and READS.
 - **Research choices.** Request a common spatial grid explicitly when needed. Nearest neighbour, bilinear interpolation in native coordinates and linear interpolation on a Delaunay triangulation are candidates with different contributors. Treat DQF categorically. Regularising time, filling gaps, filtering flags and fitting normalisation also require explicit choices. Test GRID-01, DQF-02 and EQUIV-01 for spatial derivations.
 
-Open decisions include the prepared output representation, precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover. The researcher retains authority over scientific meaning, architecture and release.
+Open decisions include precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover. The researcher retains authority over scientific meaning, architecture and release.
+
+### Prepared membership over native slots
+
+**30 December 2026 · Researcher decision.** Keep a single native collection with revision-keyed prepared membership. Selecting before allocation would give a directly openable prepared Zarr group but would leave excluded observations outside that collection and require prior support measurements. The accepted design measures during the native write, retains excluded observations in their original slots and exposes the selection through ordinary xarray datasets. PREPARED and RESUME enforce this contract. PUBLISH governs the eventual reader transition.
+
+Let `S_g` be the ordered revisions of group `g` and `E(s)` the [full-disk decision](#prepared-timesteps). After verifying completion of the **entire** inventory, take the increasing sequence of physical slots `I_g = [k for k in range(len(S_g)) if E(S_g[k])]`. A prepared position `j` addresses the native slot `I_g[j]`. Its time, bounds, identity, codes, masks and flags all follow that same index. An empty selection retains an empty time axis on the group's own grid.
+
+For example, removing the 18 UTC revision from the prepared view of the four compatible scans leaves physical positions `[0, 2, 3]`. The 19 UTC observation occupies prepared position 1 and physical slot 2. Its original source digest resolves both addresses. Explicit inventory gaps have no slot. Repeated labels for identical bytes share one slot and one decision.
+
+The [collection builder](../../goesdatabuilder/store/datasets/native_collection.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../../README.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
 
 ### Evidence and provenance
 

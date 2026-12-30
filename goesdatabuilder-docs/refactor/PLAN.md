@@ -1,10 +1,28 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · Collection design review after M02 RESUME**
+**30 December 2026 · M02 PREPARED**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**Accepted design.** The researcher chose [prepared membership over native slots](GOES-refactor-framework.md#prepared-membership-over-native-slots). This supersedes the earlier selection-before-allocation proposal below. One local native collection retains every successfully preserved revision, including excluded scans. An index records decisions, reasons and their evidence. The xarray views select only eligible slots. Unresolved required evidence blocks preparation. A damaged completed slot blocks opening and replay.
+
+**Revision and scope.** Working changes on `refactor/native-goes-zarr` from `1a4164a82c0bff092ebdf8036e491128979a5c9c`. See the [example](../../README.md#open-a-prepared-collection), [real-data protocol](REAL-DATA.md#prepared-timestep-checks), [run record](runs/2026-12-30-prepared.md) and [ledger](runs/2026-12-30-prepared.csv). Preparation is local and unpublished. The [six pinned originals](goes16-point-checks.csv) retain their GROUP locations. Test changes to measurements only in disposable copies.
+
+**PREPARED passed.** All six originals were eligible across two grids and three groups. The independent audit matched 5,648,596,992 signed codes and masks per trial, with exact flags and decoded CMI within one source float32 ULP. June 28 had three observations, one in 18:04–18:06 UTC, and none in 05:00–17:59 UTC. The [ledger](runs/2026-12-30-prepared.csv) now has 13 passes and 13 unrun cases.
+
+**Controlled trials.** Removing C07 support from a private copy of G16-20240628-18 yielded five prepared revisions and six native revisions. The 19 UTC scan moved to prepared position 1 while retaining physical slot 2. Removing C01–C06 support from a separate copy of G16-20240628-04 retained all six. Both full comparisons included every physical slot. These controls establish behaviour under injected conditions only.
+
+**Recovery.** A stop during CSV export exposed an extra temporary directory in the catalogue. The corrected writer replaces pending tables within the revision and records completion last. Interruptions after CMI_C01, CSV export and catalogue persistence each recovered with 96 field writes, zero on replay and all 28,551 files identical to the clean build. All 32 tests passed. The [results and limits](runs/2026-12-30-prepared.md#results) include the full verification read on open.
+
+**Next decision after PREPARED.** Discuss M02 PUBLISH separately. Its distinguishing case needs two disposable generations. An interrupted or invalid candidate must leave the previous generation readable. Readers should see one verified set of groups, catalogue, decisions and completion evidence through the switch. Production release, remote coordination, hourly precedence, time regularisation and M03 queries remain outside PREPARED.
+
+### Start here
+
+Use the single `goesdatabuilder-native` checkout. Check [AGENTS.md](../../AGENTS.md), branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). The [GROUP environment](runs/2026-12-29-group.md#commands-and-settings) defines the existing interpreter and cache. Verify source bytes before running the [PREPARED comparisons](runs/2026-12-30-prepared.md#commands). Keep all full scenes and scratch destinations outside Git.
+
+## Previous handoff · M02 RESUME and collection design review
 
 **Revision.** The RESUME commit on `refactor/native-goes-zarr` follows the full-disk catalogue milestone `6e5d890fac6fa67f10bf49ba6499d401a7d2a902`. It includes the [audit](../../tests/verify_collection.py), [restart trials](../../tests/verify_resume.py), run records and collection design review. The [run digest](runs/2026-12-30-resume.md#revision-and-inputs) identifies the code tested before commit. The next implementation remains a proposal for discussion.
 
@@ -26,7 +44,7 @@ The seven offline evidence checksums and [RESUME code and test digest](runs/2026
 | The writer preallocates the time axis and persists catalogue rows before a completion record. | Both an interrupted slot and a complete dark recording can appear to have no usable values. Only verified slots may reach readers. RESUME and PUBLISH. |
 | [The catalogue period query](../data/goes/multicloudcatalog.md#times-and-queries) selects by coverage start. The native plan uses observation time. | A query from 18:04 to 18:06 UTC includes G16-20240628-18 by observation time only. Keep these conventions explicit. SERIES. |
 
-### Next bounded implementation
+### Earlier PREPARED proposal · superseded
 
 **Proposed M02 PREPARED only.** Demonstrate a disposable, recoverable local Zarr dataset whose time axes contain exactly the admitted revisions. Keep it unpublished. Follow the [acceptance protocol](REAL-DATA.md#prepared-timestep-checks) and retain RESUME as a regression.
 
@@ -34,13 +52,13 @@ The seven offline evidence checksums and [RESUME code and test digest](runs/2026
 
 1. Freeze the full inventory. Reload the measured, revision-keyed catalogue, call the existing selector and keep one decision with its reason per revision. Keep explicit gaps and duplicate labels in the inventory. Proposed behaviour for unresolved evidence is to stop this candidate and report it for inspection.
 2. Assign group slots from the selected revisions in observation-time order. Bind the selection and its evidence to the build across restarts. Reuse the existing planner, field writes, in-write counts and whole-slot recovery. Check the input decisions against the written catalogue. A changed selection or source must not silently resume an old build.
-3. Extend the independent audit to reconcile the reopened candidate with the full decision record and originals. Compare the exact selected set, inverse bindings, ordered times and bounds, 32 fields, masks, quality, counts and completion. Repeat the xarray time queries, the [controlled exclusion](REAL-DATA.md#proposed-distinguishing-trial-for-prepared) and both interruption points. Record results in a new run and ledger.
+3. Extend the independent audit to reconcile the reopened candidate with the full decision record and originals. Compare the exact selected set, inverse bindings, ordered times and bounds, 32 fields, masks, quality, counts and completion. Repeat the xarray time queries, the [controlled exclusion](REAL-DATA.md#distinguishing-trial-for-prepared) and both interruption points. Record results in a new run and ledger.
 
 **Then M02 PUBLISH.** Test the reader transition separately with two disposable generations. An interrupted or failed candidate must leave the previous generation readable. A successful switch must expose one verified generation consistently, including catalogue and selection. Production release and remote coordination remain open.
 
 **Then M03.** Start with an xarray time interval spanning compatible full disks, then a point series across grids and a geographic box with a membership mask. Check time gaps, changing definitions and bytes read. No resampling is needed for those requests. Before archive-scale work, review incremental extension of the frozen inventory and measure both time-window reads and ingestion costs. Hourly precedence, chunking, sharding and interpolation policy remain undecided.
 
-### Start here
+### Earlier checkout instructions
 
 Use the single `goesdatabuilder-native` checkout on `refactor/native-goes-zarr`. The original directory was retired. The mathematical framework, research guidance, evidence and code live together here. Check the live branch, HEAD and local changes before relying on the snapshot below.
 

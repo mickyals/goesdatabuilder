@@ -93,6 +93,8 @@ Support counts use the entire native rectangle, including space. Joint support r
 
 Daylight fraction never filters a scan. Counts describe the source. Independent comparison with all stored fields and the planned bindings is still required before publication.
 
+For a [prepared collection](../../../README.md#open-a-prepared-collection), the writer measures support and daylight while preserving the native scans. Each committed revision owns its three CSV tables in `catalog/<source_sha256>/`. Preparation reloads those records together and calls `full_disk_selection` once over the inventory. An excluded revision retains its native slot, catalogue and reason. A failed extraction or missing decision blocks preparation. A plain catalogue export alone cannot establish completed storage.
+
 ### Times and queries
 
 - `time` preserves the decoded observation coordinate `t`. `time_bounds_start` and `time_bounds_end` preserve its bounds.

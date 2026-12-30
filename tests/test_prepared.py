@@ -1,0 +1,142 @@
+"""One real native candidate, aliases, controlled catalogue faults and replay."""
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+from xarray.backends.netCDF4_ import NetCDF4ArrayWrapper
+
+from goesdatabuilder import GOESMetadataCatalog, build_native_collection, open_prepared_collection
+from goesdatabuilder.store.datasets import native_collection as native
+from tests.reference import DAYLIGHT, verified_source
+from tests.verify_prepared import expected_membership, reference_counts
+
+
+@contextmanager
+def restored(path):
+    """Restore the private trial file after each deliberate fault."""
+    saved = path.read_bytes()
+    try:
+        yield
+    finally:
+        path.write_bytes(saved)
+
+
+@unittest.skipUnless(
+    os.name == "posix" and os.environ.get("M01_SOURCE"), "Requires the pinned daylight source on POSIX"
+)
+class Prepared(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source, row = verified_source()
+        cls.digest = row["file_sha256"]
+        cls.source = source
+        cls.row = row
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name) / "candidate"
+        alias = source.parent / ".." / source.parent.name / source.name
+        cls.inventory = {DAYLIGHT: source, "alias": alias, "gap": None}
+        build_native_collection(cls.inventory, cls.root)
+        cls.index = cls.root / "prepared.json"
+        assert not cls.index.exists()
+        with unittest.TestCase().assertRaisesRegex(ValueError, "No prepared membership"):
+            with open_prepared_collection(cls.root):
+                raise AssertionError("unprepared collection opened")
+        cls.plan = json.loads((cls.root / "manifest.json").read_text())["plan"]
+        cls.group = cls.plan["slots"][cls.digest]["group"]
+        with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
+            build_native_collection(dict(reversed(cls.inventory.items())), cls.root, prepare=True, expected=cls.plan)
+
+    def test_view_and_aliases(self):
+        self.assertEqual(self.plan["inventory"], {DAYLIGHT: self.digest, "alias": self.digest, "gap": None})
+        self.assertEqual(self.plan["groups"], {self.group: [self.digest]})
+        self.assertEqual(
+            json.loads(self.index.read_text())["decisions"], {self.digest: {"status": "eligible", "reason": ""}}
+        )
+        with patch.object(native, "open_source", side_effect=AssertionError("reopened original")):
+            with open_prepared_collection(self.root, chunks={}) as groups:
+                ds = groups[self.group]
+                self.assertIsNotNone(ds.CMI_C13.chunks)
+                self.assertEqual(ds.source_sha256.values.tolist(), [self.digest])
+                self.assertEqual(ds.CMI_C13.shape, (1, 5424, 5424))
+                self.assertEqual(ds.DQF_C15[0, 681, 4502].values.item(), 3)
+                self.assertTrue(pd.isna(ds.CMI_C15[0, 681, 4502].values.item()))
+
+    def test_single_header_read(self):
+        reads = Counter()
+        original = NetCDF4ArrayWrapper._getitem
+
+        def record(wrapper, key):
+            reads[wrapper.variable_name] += 1
+            return original(wrapper, key)
+
+        headers = {}
+        with (
+            patch.object(NetCDF4ArrayWrapper, "_getitem", record),
+            patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as hashed,
+        ):
+            native._plan({"a": self.source, "b": self.source}, None, headers)
+        self.assertEqual(hashed.call_count, 1)
+        self.assertFalse(set(reads).intersection(native.NATIVE_FIELDS))
+        self.assertEqual(set(reads.values()), {1})
+        self.assertEqual(len(headers), 1)
+        for sources in (self.inventory, dict(reversed(self.inventory.items()))):
+            native._plan(sources, self.plan, headers)
+            self.assertEqual(headers[self.digest].path, self.source)
+
+    def test_decisions_and_receipts(self):
+        receipt = self.root / "complete" / f"{self.digest}.json"
+        with restored(receipt):
+            receipt.unlink()
+            with self.assertRaisesRegex(ValueError, "Incomplete native"):
+                with open_prepared_collection(self.root):
+                    self.fail("opened an incomplete slot")
+        with restored(self.index):
+            edited = json.loads(self.index.read_text())
+            edited["decisions"][self.digest] = {"status": "excluded", "reason": "No joint support for C07"}
+            self.index.write_text(json.dumps(edited))
+            with self.assertRaisesRegex(ValueError, "membership or its evidence"):
+                with open_prepared_collection(self.root):
+                    self.fail("accepted an altered decision")
+            with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
+                with self.assertRaisesRegex(ValueError, "membership or its evidence"):
+                    build_native_collection(self.inventory, self.root, prepare=True)
+        with restored(self.index):
+            self.index.rename(self.root / "prepared.partial")
+            with self.assertRaisesRegex(ValueError, "No prepared membership"):
+                with open_prepared_collection(self.root):
+                    self.fail("opened a partial index")
+            with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
+                build_native_collection(self.inventory, self.root, prepare=True)
+            self.assertFalse((self.root / "prepared.partial").exists())
+
+    def test_catalogue_faults(self):
+        directory = self.root / "catalog" / self.digest
+        path = directory / "band_statistics.csv"
+        originals = {self.source: self.row}
+        expected = expected_membership(originals, reference_counts(originals, "original"))
+        manifest, receipts, _ = native._preflight(self.root, self.plan)
+        with restored(path):
+            bands = GOESMetadataCatalog.from_csv(directory).band_statistics
+            bands.loc[bands.band == 7, "joint_observed_count"] = pd.NA
+            bands.to_csv(path, index=False)
+            with self.assertRaisesRegex(ValueError, "Unresolved.*C07"):
+                native._membership(self.root, manifest, receipts)
+            # A plausible false exclusion passes the mathematical marginal
+            # bounds. The independent original counts expose it.
+            bands.loc[bands.band == 7, ["joint_observed_count", "cmi_missing_count"]] = [0, 5424**2]
+            bands.to_csv(path, index=False)
+            false = native._membership(self.root, manifest, receipts)["decisions"]
+            self.assertEqual(false[self.digest], {"status": "excluded", "reason": "No joint support for C07"})
+            self.assertNotEqual(false, expected)
+            with self.assertRaisesRegex(ValueError, "completion evidence"):
+                with open_prepared_collection(self.root):
+                    self.fail("opened a changed catalogue")

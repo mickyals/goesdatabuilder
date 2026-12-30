@@ -89,11 +89,11 @@ PY
 
 The [catalogue query](../data/goes/multicloudcatalog.md#times-and-queries) uses coverage start by design. Opening the four compatible original files in plan order with `GOESMultiCloudObservation` and selecting `ds.sel(time=slice("2024-06-28", "2024-06-28"))` returned C13 shape `(3, 5424, 5424)` at approximately 04:05, 18:05 and 19:05 UTC. This checks the time coordinate and shape on NetCDF. Adjacent slots have irregular spacing. These sparse references say nothing about missing hours in the archive.
 
-Repeat both queries on the unmodified prepared Zarr group. Expect the same three revisions for the day and only G16-20240628-18 for 18:04–18:06 UTC by observation time. This comparison is pending. SERIES and READS remain open.
+Repeat both queries on the unmodified prepared view. Expect the same three revisions for the day and only G16-20240628-18 for 18:04–18:06 UTC by observation time. The interval 05:00–17:59 UTC should be empty. Check exact stored times and bounds against each source. Round to microseconds only when comparing with the displayed manifest time. The daylight coordinate retains another 8 ns. These controls leave SERIES and READS open.
 
 ## Prepared timestep checks
 
-**PREPARED remains unrun end to end.** The [catalogue run](runs/2026-12-30-full-disk.md) checks source inspection and selection. [RESUME](runs/2026-12-30-resume.md) checks an unfiltered native build. All six originals are eligible, so writing every input would produce the same membership. A selected generation still needs to be written, interrupted, recovered and independently reopened. Use the six originals and the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings).
+**PREPARED uses an [index over native slots](GOES-refactor-framework.md#prepared-membership-over-native-slots).** The [catalogue run](runs/2026-12-30-full-disk.md) checks source inspection and selection. [RESUME](runs/2026-12-30-resume.md) checks an unfiltered native build. All six originals are eligible, so a reader ignoring the index would also return six. Test the unchanged inputs and controlled trials separately using the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings). See the [PREPARED commands](runs/2026-12-30-prepared.md#commands).
 
 Measure each of the 16 pairs over every native row and column. Count co-located non-fill CMI and non-fill declared DQF, including a measured CMI zero and declared nonzero flags. Inspect all 32 fields and preserve the original arrays. C01–C06 remain eligible even if a whole reflective band has zero pairs. Require positive counts on each of C07–C16. Unknown counts need inspection. Measure daylight separately using only Earth-facing centres, as specified in the [full-disk rule](GOES-refactor-framework.md#prepared-timesteps).
 
@@ -139,13 +139,14 @@ For software acceptance, hold the requested grid, mask, source revisions and qua
 3. Interrupt a write after CMI and before its DQF, then repeat after catalogue persistence. Recover with reversed input order and compare with a clean run. A partially written timestep with one observed cell must still fail completion. A faithfully copied all-fill field may be complete in native storage.
 4. Reopen the prepared candidate in a fresh process. Establish the expected selection independently from the original signed arrays and declared flags, including for excluded revisions. Check the exact set of revisions, their order within each group and the inverse of each slot assignment. Compare time, bounds, grid, all 32 fields, masks, flag meanings, paired counts and completion evidence. Check the two pixel controls above. [PUBLISH](acceptance.csv) separately requires the previous generation to remain readable on failure.
 
-### Proposed distinguishing trial for PREPARED
+### Distinguishing trial for PREPARED
 
-If [selection before allocation](PLAN.md#next-bounded-implementation) is agreed, run this controlled trial separately from the six unchanged originals. In a disposable copy of G16-20240628-18, set only CMI_C07 to its declared signed fill code throughout. Substitute that copy for the original in the test inventory. Record its new digest, measure the arrays and reload the CSVs. Keep the original evidence intact.
+In a disposable copy of G16-20240628-18, set only CMI_C07 to its declared signed fill code throughout. Substitute that copy for the original in the test inventory. Record its new digest, measure the arrays and reload the CSVs. Keep the original evidence intact.
 
-- Require the copied revision to be excluded for C07 with its evidence retained. Expect five selected revisions. The four-member group becomes three, in order G16-20240628-04, G16-20240628-19 and G16-20250404-18. Verify that the 19 UTC scan now occupies slot 1 with its own data, time and source ID. Open the group directly to catch a leftover preallocated timestamp.
-- In a separate trial, retain a complete recording with C01–C06 set to fill as in the [catalogue test](../../tests/test_full_disk.py). Check the stored arrays and completion, even where no pairs were observed.
-- Changing only a CSV to report zero C07 support on an unchanged eligible original tests inconsistent evidence. Independent comparison must catch the false exclusion. A missing count is unresolved. Neither fault is evidence of a naturally unobserved band.
+- Require the copied revision to be excluded for C07 with its full native slot, catalogue and completion retained. Expect six physical revisions and five selected revisions. The four-member group selects slots 0, 2 and 3 in order G16-20240628-04, G16-20240628-19 and G16-20250404-18. Check the 19 UTC revision at prepared position 1 against its own data, time, bounds and source ID. Expect two June 28 observations and none in the narrow interval. Verify the raw group still contains the altered 18 UTC source, including its original DQF_C07 and its other 15 pairs of arrays.
+- In a separate trial, retain a complete recording with C01–C06 and their DQFs set to fill on G16-20240628-04 as in the [catalogue test](../../tests/test_full_disk.py). Require all six eligible, all stored fields and verified completion, even where no pairs were observed.
+- On a scratch catalogue alone, set C07 joint support to zero and the CMI missing count to the disk size. This plausible but false exclusion must disagree with the signed source reference. The changed CSV must also invalidate the prior receipt. A missing count is unresolved. Neither fault is evidence of a naturally unobserved band.
+- Interrupt after CMI_C01, after CSV export before reload, and after catalogue persistence on the original inventory with preparation requested. At each exit require no prepared index. Truncate a pending CSV in the export trial. Restart in reverse order and require byte equality with the clean candidate, including the index. Refuse a changed decision, an absent receipt or a partial index. A restart after the final native receipt can finish preparation without rewriting science data.
 
 ## Whole-timestep recovery
 
@@ -156,7 +157,7 @@ Run the [RESUME commands](runs/2026-12-30-resume.md#commands) with the six verif
 3. Start a fresh interpreter with reversed inputs. Require the interrupted 32 fields and the remaining two slots to be written. Preserve the first three slots. Replay again with field writes forbidden.
 4. Compare every relative file key and digest with the audited clean result. Reject changed revisions before writing. Check the previous native single-source and geographic regressions separately.
 
-A matching native build establishes recovery only. PREPARED requires a separately selected prepared output. PUBLISH requires a reader-visible transition with a previous generation protected.
+A matching native build establishes recovery only. PREPARED requires the verified index and its independently checked xarray views. PUBLISH requires a reader-visible transition with a previous generation protected.
 
 ## Legacy CSV observations
 

@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+import re
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
@@ -13,13 +15,21 @@ import pandas as pd
 import xarray as xr
 import zarr
 
-from goesdatabuilder.data.goes.multicloudcatalog import GOESMetadataCatalog, _band_support, _disk_metadata
+from goesdatabuilder.data.goes.multicloudcatalog import (
+    _SUPPORT_RULE,
+    _TABLES,
+    GOESMetadataCatalog,
+    _band_support,
+    _disk_metadata,
+)
 from goesdatabuilder.data.goes.native import NATIVE_FIELDS, fingerprint, grid_id, open_source, source_revision
 from goesdatabuilder.store.zarrstore import ZarrStoreBuilder
 
 from .native import _check_destination, _create_fields, _field_definitions, _metadata, _write_field
 
 type Inventory = Mapping[str, str | Path | None]
+
+_PREPARATION = {"rule": "abi-full-disk-c07-c16-positive-v1", "support": _SUPPORT_RULE}
 
 
 class _Header(NamedTuple):
@@ -68,22 +78,34 @@ def _plan(sources: Inventory, expected: dict | None, headers: dict[str, _Header]
     slots = {}
     owners = {}
     catalog = GOESMetadataCatalog()
-    for label, location in sources.items():
-        if not isinstance(label, str) or not label:
-            raise ValueError("Inventory entries require a nonempty string key")
+    if any(not isinstance(label, str) or not label for label in sources):
+        raise ValueError("Inventory entries require a nonempty string key")
+    # Retain every label. Choose the same representative path for identical
+    # bytes on a reversed restart, including when there are several copies.
+    locations = {}
+    for label, location in sorted(sources.items()):
         if location is None:
             inventory[label] = None
             continue
-        path = Path(location)
+        path = Path(location).absolute()
+        if path in locations:
+            inventory[label] = locations[path]
+            continue
         with source_revision(path) as (digest, size):
-            inventory[label] = digest
+            inventory[label] = locations[path] = digest
             if digest in slots:
                 continue
             with open_source(path) as raw:
+                if headers is not None:
+                    # The catalogue and packed metadata share the small
+                    # scalars and bounds. Load them once before CF decoding.
+                    for name, var in raw.variables.items():
+                        if name not in NATIVE_FIELDS and var.size <= 2:
+                            var.load()
                 decoded, record = catalog.inspect_native(raw, source_sha256=digest)
                 grid, group = _compatibility(raw, decoded)
                 if headers is not None:
-                    record["global_attrs"].update(file_path=str(path.absolute()), file_size_mb=size / (1024**2))
+                    record["global_attrs"].update(file_path=str(path), file_size_mb=size / (1024**2))
                     metadata, fields = _slot_header(raw, decoded, record)
                     nav = decoded[["t", "x", "y", "goes_imager_projection"]].load()
                     headers[digest] = _Header(path, record, metadata, fields, nav)
@@ -234,11 +256,11 @@ def _save_catalog(path: Path, record: dict) -> str:
     """Replace unfinished tables, reload all three, and verify their rows before completion."""
     catalog = GOESMetadataCatalog()
     catalog._add_rows([record["global_attrs"]], record["band_statistics"], [record["data_quality"]])
-    with TemporaryDirectory(dir=path.parent) as temp:
-        catalog.to_csv(temp)
-        path.mkdir(exist_ok=True)
-        for table in Path(temp).iterdir():
-            table.replace(path / table.name)
+    # Only a pending slot reaches here. Its receipt commits all three tables
+    # together. A killed export must leave no extra directory in the inventory.
+    for filename in _TABLES:
+        (path / filename).unlink(missing_ok=True)
+    catalog.to_csv(path)
     loaded = GOESMetadataCatalog.from_csv(path)
     for name in ("observations", "band_statistics", "data_quality"):
         pd.testing.assert_frame_equal(
@@ -277,13 +299,19 @@ def _write_slot(group: Path, slot: int, digest: str, header: _Header, grid: str)
                 stats.update(_band_support(*pair))
 
 
-def build_native_collection(sources: Inventory, destination: str | Path, *, expected: dict | None = None) -> Path:
+def build_native_collection(
+    sources: Inventory, destination: str | Path, *, expected: dict | None = None, prepare: bool = False
+) -> Path:
     """Create or resume an unpublished, local, single-coordinator native collection.
 
     Use a dedicated new directory or the same build directory after interruption.
     Every planned source is preserved, independently of scientific eligibility.
     A missing completion record requires a full slot rewrite. A damaged committed
     record or changed frozen inventory stops the build before writing.
+
+    With prepare=True, also seal full-disk membership from the completed
+    catalogue. This works on an existing native candidate. Unresolved evidence
+    blocks preparation and leaves the native observations intact.
     """
     if os.name != "posix":
         raise OSError("Native collection recovery requires a local POSIX directory")
@@ -301,20 +329,34 @@ def build_native_collection(sources: Inventory, destination: str | Path, *, expe
     fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _resume(dest, plan, headers)
+        _resume(dest, plan, headers, prepare=prepare)
     finally:
         os.close(fd)
     return dest
 
 
-def _resume(dest: Path, plan: dict, headers: dict[str, _Header]) -> None:
+def _preflight(dest: Path, expected: dict | None = None) -> tuple[dict, dict, list]:
+    """Check the frozen layout and every existing receipt before writing or reading."""
     if any(path.is_symlink() or (path.is_file() and path.stat().st_nlink != 1) for path in dest.rglob("*")):
         raise ValueError("Unexpected link inside native collection")
     if not (dest / "manifest.json").is_file():
         raise ValueError("Expected a native collection manifest")
     manifest = json.loads((dest / "manifest.json").read_text())
-    if manifest.get("format") != 1 or manifest.get("fields") != list(NATIVE_FIELDS) or plan != manifest.get("plan"):
+    plan = manifest["plan"]
+    if (
+        manifest.get("format") != 1
+        or manifest.get("fields") != list(NATIVE_FIELDS)
+        or (expected is not None and plan != expected)
+    ):
         raise ValueError("Inventory or fields differ from the frozen plan")
+    # On replay keep the planner's processing order. JSON keys may be sorted.
+    if expected is not None:
+        plan = expected
+    # On a standalone read, the manifest supplies the path components.
+    if not plan["slots"] or any(not re.fullmatch("[0-9a-f]{64}", k) for k in (*plan["groups"], *plan["slots"])):
+        raise ValueError("Invalid native group or revision")
+    if {k for k in plan["inventory"].values() if k is not None} != set(plan["slots"]):
+        raise ValueError("Invalid native inventory")
     if any(not (dest / name).is_dir() for name in ("complete", "groups", "catalog")):
         raise ValueError("Missing collection component")
     if any(p.stem not in plan["slots"] or p.suffix not in {".json", ".partial"} for p in (dest / "complete").iterdir()):
@@ -322,9 +364,15 @@ def _resume(dest: Path, plan: dict, headers: dict[str, _Header]) -> None:
     if _seal_tree(dest / "groups") != manifest["layout"]:
         raise ValueError("Native collection layout or metadata changed")
     pending = []
+    receipts = {}
+    seen = set()
     for group, members in plan["groups"].items():
         path = dest / "groups" / f"{group}.zarr"
         for slot, digest in enumerate(members):
+            owner = plan["slots"].get(digest)
+            if not owner or digest in seen or (owner["group"], owner["slot"]) != (group, slot):
+                raise ValueError("Invalid inverse native binding")
+            seen.add(digest)
             marker = dest / "complete" / f"{digest}.json"
             catalog = dest / "catalog" / digest
             binding = {"source_sha256": digest, "group": group, "slot": slot, "layout": manifest["layout"]}
@@ -332,12 +380,91 @@ def _resume(dest: Path, plan: dict, headers: dict[str, _Header]) -> None:
                 receipt = json.loads(marker.read_text())
                 if receipt != dict(binding, catalog=_seal_tree(catalog), chunks=_slot_digest(path, slot)):
                     raise ValueError(f"Invalid completion evidence for {digest}")
+                receipts[digest] = receipt
             else:
                 pending.append((path, slot, digest, catalog, marker, binding))
+    if seen != set(plan["slots"]):
+        raise ValueError("Missing native binding")
+    return manifest, receipts, pending
+
+
+def _membership(dest: Path, manifest: dict, receipts: dict) -> dict:
+    """Derive one decision per revision from exactly the committed tables."""
+    plan = manifest["plan"]
+    if receipts.keys() != plan["slots"].keys():
+        raise ValueError("Incomplete native collection")
+    if {p.name for p in (dest / "catalog").iterdir()} != receipts.keys():
+        raise ValueError("Unexpected catalogue inventory")
+    catalog = GOESMetadataCatalog._from_slots(dest / "catalog", plan["slots"])
+    selection = catalog.full_disk_selection(plan).set_index("source_sha256")
+    decisions = selection[["status", "reason"]].to_dict("index")
+    if decisions.keys() != receipts.keys():
+        raise ValueError("Prepared decisions differ from the committed inventory")
+    unresolved = {k: d["reason"] for k, d in decisions.items() if d["status"] not in ("eligible", "excluded")}
+    if unresolved:
+        raise ValueError(f"Unresolved prepared evidence: {unresolved}")
+    return {
+        "format": 1,
+        "preparation": _PREPARATION,
+        "manifest": fingerprint(manifest),
+        "receipts": fingerprint(receipts),
+        "decisions": decisions,
+    }
+
+
+def _check_membership(dest: Path, manifest: dict, receipts: dict) -> dict:
+    path = dest / "prepared.json"
+    if not path.is_file():
+        raise ValueError("No prepared membership for this native collection")
+    index = _membership(dest, manifest, receipts)
+    if json.loads(path.read_text()) != index:
+        raise ValueError("Prepared membership or its evidence changed")
+    return index["decisions"]
+
+
+def _resume(dest: Path, plan: dict, headers: dict[str, _Header], *, prepare: bool) -> None:
+    manifest, receipts, pending = _preflight(dest, plan)
+    index = dest / "prepared.json"
+    if index.exists():
+        _check_membership(dest, manifest, receipts)
+        return
     # No existing commitment is touched until the entire inventory has passed preflight.
     with zarr.config.set({"array.write_empty_chunks": True}):
         for path, slot, digest, catalog, marker, binding in pending:
             _write_slot(path, slot, digest, headers[digest], plan["slots"][digest]["grid"])
             chunks = _slot_digest(path, slot, sync=True)
             evidence = _save_catalog(catalog, headers[digest].record)
-            _write_json(marker, dict(binding, catalog=evidence, chunks=chunks))
+            receipts[digest] = dict(binding, catalog=evidence, chunks=chunks)
+            _write_json(marker, receipts[digest])
+    if prepare:
+        _write_json(index, _membership(dest, manifest, receipts))
+
+
+@contextmanager
+def open_prepared_collection(
+    destination: str | Path, *, chunks: dict | None = None, decode_cf: bool = True
+) -> Iterator[dict[str, xr.Dataset]]:
+    """Open an unpublished local candidate as one xarray view per compatible group.
+
+    Verify the encoded native commitments before yielding lazy scientific
+    arrays. A prepared position can differ from its physical slot. Use the
+    source_sha256 variable to recover that binding in the manifest. Pass
+    chunks={} to use Dask with stored chunks, including the string metadata.
+    Keep the candidate unchanged for the duration of the context.
+    """
+    dest = Path(destination)
+    if dest.is_symlink() or not (dest / "prepared.json").is_file():
+        raise ValueError("No prepared membership for this native collection")
+    manifest, receipts, _ = _preflight(dest)
+    decisions = _check_membership(dest, manifest, receipts)
+    with ExitStack() as stack:
+        views = {}
+        for group, members in manifest["plan"]["groups"].items():
+            native = stack.enter_context(
+                xr.open_zarr(dest / "groups" / f"{group}.zarr", chunks=chunks, decode_cf=decode_cf, consolidated=False)
+            )
+            if native.attrs["group_id"] != group or native.source_sha256.values.tolist() != members:
+                raise ValueError("Native revision order differs from the frozen plan")
+            indices = [i for i, key in enumerate(members) if decisions[key]["status"] == "eligible"]
+            views[group] = native.isel(time=np.asarray(indices, dtype=np.intp))
+        yield views

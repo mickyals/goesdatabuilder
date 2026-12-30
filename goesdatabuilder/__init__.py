@@ -10,7 +10,7 @@ from .data.goes.native import read_native_point
 from .pipelines.goesmulticloudpipeline import GOESPipelineOrchestrator
 from .store.datasets import GOESZarrStore
 from .store.datasets.native import build_native
-from .store.datasets.native_collection import build_native_collection, plan_native
+from .store.datasets.native_collection import build_native_collection, open_prepared_collection, plan_native
 from .utils.config import ConfigError, get_config, set_config
 
 __version__ = "1.0.0"
@@ -24,6 +24,7 @@ __all__ = [
     # Core classes
     "build_native",
     "build_native_collection",
+    "open_prepared_collection",
     "plan_native",
     "read_native_point",
     "GOESMultiCloudObservation",

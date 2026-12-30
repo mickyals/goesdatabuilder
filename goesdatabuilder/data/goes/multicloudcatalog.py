@@ -764,6 +764,23 @@ class GOESMetadataCatalog(ConfigMixin):
                     raise ValueError("Catalog metric references an unknown source revision")
         return catalog
 
+    @classmethod
+    def _from_slots(cls, root: Path, revisions: Iterable[str]) -> "GOESMetadataCatalog":
+        """Combine committed CSVs by revision, without an append or a second source scan."""
+        parts = []
+        for digest in revisions:
+            part = cls.from_csv(root / digest)
+            for table in (part._observations, part._band_statistics, part._data_quality):
+                if not table.empty and (
+                    "source_sha256" not in table or not table.source_sha256.eq(digest).fillna(False).all()
+                ):
+                    raise ValueError(f"Unexpected revision inside catalogue for {digest}")
+            parts.append(part)
+        catalog = cls()
+        for attr in _TABLES.values():
+            setattr(catalog, attr, pd.concat([getattr(part, attr) for part in parts], ignore_index=True))
+        return catalog
+
     ############################################################################################
     # QUERY
     ############################################################################################

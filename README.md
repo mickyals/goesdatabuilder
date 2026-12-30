@@ -7,7 +7,7 @@ GOES Data Builder brings individual GOES ABI NetCDF scans together into time-ind
 The [native refactor](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#collection-through-time) aims to store each full disk once in its original observation geometry, expose geographic selection through xarray and interpolate only on request.
 
 - **Build a native time series locally.** [Plan compatible groups](#plan-native-groups) and [build or resume a collection](#resume-a-native-collection) of ABI-L2-MCMIPF files. Open each group with xarray to select observation times on its original `(time, y, x)` grid. [Single-scan conversion and point lookup](#one-native-scan) are also available.
-- **Check eligibility.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) evaluates all 16 measurement and quality pairs. The local collection writer preserves every planned revision. Prepared selection in the writer, verified publication and collection-wide geographic queries remain [work in progress](goesdatabuilder-docs/refactor/PLAN.md#current-handoff).
+- **Open eligible observations.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) measures all 16 measurement and quality pairs. [Prepared views](#open-a-prepared-collection) select eligible times over the same native arrays. Publication and collection-wide geographic queries remain [work in progress](goesdatabuilder-docs/refactor/PLAN.md#current-handoff).
 - **Create a regular latitude–longitude grid.** The existing [geographic pipeline](#geographic-pipeline-architecture) produces interpolated output separately. Native storage requires no regridding.
 
 ### Geographic pipeline features
@@ -217,6 +217,35 @@ For this reference inventory, the selected day contains three full disks near 04
 An interruption before the completion record leaves that slot pending. Restart rewrites its 32 fields and catalogue. Replaying a verified complete slot checks its bytes without writing it again. A changed inventory, modified completed data, or corrupt shared metadata stops the build. Keep the affected directory for diagnosis and use a fresh destination for a new generation. Never edit completion records to bypass verification.
 
 The [recovery protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#what-must-survive-a-restart) covers one coordinator and bounded local inventories. This candidate has no public reader switch or publication guarantee.
+
+### Open a prepared collection
+
+Use the six `sources` and `plan` from [Plan native groups](#plan-native-groups). You can request preparation on the first build or on a replay of the same native candidate. A complete replay verifies the existing observations and writes no science arrays. A separate measurement pass is unnecessary.
+
+```python
+import json
+
+from goesdatabuilder import build_native_collection, open_prepared_collection
+
+candidate = build_native_collection(sources, "output/native-candidate", expected=plan, prepare=True)
+index = json.loads((candidate / "prepared.json").read_text())
+digest = plan["inventory"]["G16-20240628-18"]
+print(index["decisions"][digest])
+
+with open_prepared_collection(candidate) as groups:
+    ds = groups[plan["slots"][digest]["group"]]
+    day = ds.sel(time="2024-06-28")
+    print(day.time.values, day.CMI_C13.shape)
+    window = day.sel(time=slice("2024-06-28T18:04:00", "2024-06-28T18:06:00"))
+    assert window.source_sha256.values.tolist() == [digest]
+    print(window.CMI_C15.isel(y=681, x=4502).values, window.DQF_C15.isel(y=681, x=4502).values)
+```
+
+Each value in `groups` is an xarray Dataset. The six originals yield groups of 1, 1 and 4 observations. June 28 has three full disks. The interval contains one by observation time. Its missing C15 measurement retains quality code 3. Use `decode_cf=False` for packed signed fields or `chunks={}` for Dask with stored chunks. Read or compute results inside the context.
+
+The [prepared index](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-membership-over-native-slots) records eligibility and reasons by revision. An excluded revision remains in the physical group. A prepared position can therefore differ from a physical slot. Resolve `source_sha256` through the manifest for the original address. Direct `xr.open_zarr` on a group bypasses preparation and completion checks.
+
+Opening this bounded, unpublished candidate verifies the complete set of encoded chunks and catalogue receipts before yielding lazy views. This incurs a full local verification read. Keep the directory unchanged while using it. Missing evidence blocks preparation. A changed commitment or decision stops replay and opening. Preserve the affected directory for investigation.
 
 ### Pipeline Usage
 
