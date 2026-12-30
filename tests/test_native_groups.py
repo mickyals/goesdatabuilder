@@ -12,7 +12,7 @@ import numpy as np
 import xarray as xr
 
 from goesdatabuilder import GOESMultiCloudObservation, build_native, plan_native, read_native_point
-from goesdatabuilder.store.datasets.native import _validate_source
+from goesdatabuilder.data.goes.native import _validate_source
 from goesdatabuilder.store.datasets.native_collection import _compatibility
 from tests.reference import EVIDENCE, records, verified_inventory
 

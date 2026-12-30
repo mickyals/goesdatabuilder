@@ -1,38 +1,22 @@
 """Plan fixed-grid storage for a bounded inventory of local ABI scans."""
 
-import hashlib
-import json
 from collections.abc import Mapping
-from os import stat_result
 from pathlib import Path
 
 import numpy as np
 import xarray as xr
 
-from goesdatabuilder.data.goes.multicloud import GOESMultiCloudObservation
 from goesdatabuilder.data.goes.multicloudcatalog import GOESMetadataCatalog
-from goesdatabuilder.store.datasets.native import _FIELDS, _validate_source
+from goesdatabuilder.data.goes.native import NATIVE_FIELDS, fingerprint, grid_id, open_source, source_revision
 
 type Inventory = Mapping[str, str | Path | None]
 
 
-def _fingerprint(value: object) -> str:
-    """Use a deterministic serialization of the header properties being compared."""
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=lambda v: v.tolist())
-    return hashlib.sha256(encoded.encode()).hexdigest()
-
-
 def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
     """Separate navigation identity from the declarations shared by stored fields."""
-    axes = {}
-    for name in ("x", "y"):
-        axis = decoded[name]
-        values = np.asarray(axis.values, dtype="<f8")
-        axes[name] = (axis.attrs["axis"], axis.attrs["units"], hashlib.sha256(values.tobytes()).hexdigest())
-    projection = raw.goes_imager_projection.attrs
-    grid = _fingerprint((axes, {k: v for k, v in projection.items() if k != "long_name"}))
+    grid = grid_id(raw, decoded)
     definitions = {}
-    for name in _FIELDS:
+    for name in NATIVE_FIELDS:
         field = raw[name]
         # DQF percentages describe one scan, unlike the flag dictionary.
         attrs = {k: v for k, v in field.attrs.items() if not k.startswith("percent_")}
@@ -46,16 +30,7 @@ def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
         for name, var in raw.variables.items()
         if name.startswith(("band_id_", "band_wavelength_"))
     }
-    return grid, _fingerprint((grid, definitions, bands))
-
-
-def _changed(before: stat_result, after: stat_result) -> bool:
-    return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_dev,
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
-    )
+    return grid, fingerprint((grid, definitions, bands))
 
 
 def plan_native(sources: Inventory, *, expected: dict | None = None) -> dict:
@@ -76,20 +51,15 @@ def plan_native(sources: Inventory, *, expected: dict | None = None) -> dict:
             inventory[label] = None
             continue
         path = Path(location)
-        before = path.stat()
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        inventory[label] = digest
-        if digest in slots:
-            if _changed(before, path.stat()):
-                raise ValueError(f"Source changed during planning: {path}")
-            continue
-        with GOESMultiCloudObservation.open_source(path) as raw:
-            decoded = xr.decode_cf(raw)
-            _validate_source(raw, decoded)
-            record = catalog.inspect_dataset(decoded, source_sha256=digest)
+        with source_revision(path) as (digest, _):
+            inventory[label] = digest
+            if digest in slots:
+                continue
+            with open_source(path) as raw:
+                decoded, record = catalog.inspect_native(raw, source_sha256=digest)
+                grid, group = _compatibility(raw, decoded)
+                undeclared = [a for a in ("x", "y") if "units" not in raw[f"{a}_image_bounds"].attrs]
             attrs = record["global_attrs"]
-            grid, group = _compatibility(raw, decoded)
             identity = attrs["observation_id"]
             time = attrs["time"].isoformat()
             for key in (
@@ -111,10 +81,8 @@ def plan_native(sources: Inventory, *, expected: dict | None = None) -> dict:
                 "issues": record["issues"],
                 "grid": grid,
                 "group": group,
-                "undeclared_extent_units": [a for a in ("x", "y") if "units" not in raw[f"{a}_image_bounds"].attrs],
+                "undeclared_extent_units": undeclared,
             }
-        if _changed(before, path.stat()):
-            raise ValueError(f"Source changed during planning: {path}")
     if not slots:
         raise ValueError("The inventory has no observations")
     groups = {}

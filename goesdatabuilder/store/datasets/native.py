@@ -1,6 +1,5 @@
 """Single-source, packed ABI preservation in a new local Zarr v3 store."""
 
-import hashlib
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,64 +7,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import xarray as xr
 
-from goesdatabuilder.data.goes.multicloud import GOESMultiCloudObservation
-from goesdatabuilder.data.goes.multicloudcatalog import CF_LINKS, GOESMetadataCatalog, validate_references
-from goesdatabuilder.data.goes.multicloudconstants import ALL_BANDS, GOES_FILENAME_PATTERN
-from goesdatabuilder.data.goes.native import _axis
+from goesdatabuilder.data.goes.multicloudcatalog import GOESMetadataCatalog
+from goesdatabuilder.data.goes.native import CF_LINKS, NATIVE_FIELDS, open_source, source_revision
 from goesdatabuilder.store.zarrstore import ZarrStoreBuilder
-
-_FIELDS = tuple(f"{prefix}_C{band:02d}" for band in ALL_BANDS for prefix in ("CMI", "DQF"))
-
-
-def _validate_source(raw: xr.Dataset, decoded: xr.Dataset) -> None:
-    """Check the declarations required to bind this scan, without filtering pixels."""
-    name = raw.attrs.get("dataset_name", "")
-    match = GOES_FILENAME_PATTERN.fullmatch(name)
-    if not match or match["scene"] != "F" or raw.attrs.get("scene_id") != "Full Disk":
-        raise ValueError("Expected an ABI-L2-MCMIPF full disk source")
-    if not raw.attrs.get("id") or raw.attrs.get("platform_ID") != f"G{match['satellite']}":
-        raise ValueError("Missing observation identity or inconsistent platform")
-    instrument = raw.attrs.get("instrument_type", "")
-    if not raw.attrs.get("instrument_ID") or not (
-        "ABI" in instrument or instrument == "GOES R Series Advanced Baseline Imager"
-    ):
-        raise ValueError("Missing or inconsistent ABI instrument identity")
-    if raw["t"].ndim or raw.t.attrs.get("bounds") != "time_bounds" or raw.time_bounds.shape != (2,):
-        raise ValueError("Expected one observation time and two scan bounds")
-    for axis in ("x", "y"):
-        _axis(decoded, axis)
-    projection = raw["goes_imager_projection"].attrs
-    if projection.get("grid_mapping_name") != "geostationary":
-        raise ValueError("Expected a geostationary projection")
-    for key in (
-        "perspective_point_height",
-        "semi_major_axis",
-        "semi_minor_axis",
-        "longitude_of_projection_origin",
-        "latitude_of_projection_origin",
-        "sweep_angle_axis",
-    ):
-        if key not in projection:
-            raise ValueError(f"Missing projection parameter {key}")
-    validate_references(raw)
-    for name in _FIELDS:
-        var = raw[name]
-        attrs = var.attrs
-        if var.dims != ("y", "x") or attrs.get("grid_mapping") != "goes_imager_projection":
-            raise ValueError(f"Invalid grid for {name}")
-        band = name[-3:]
-        coords = {"t", "x", "y", f"band_id_{band}", f"band_wavelength_{band}"}
-        if not coords.issubset(attrs.get("coordinates", "").split()):
-            raise ValueError(f"Incomplete coordinate references for {name}")
-        if var.dtype.kind != "i" or attrs.get("_Unsigned") != "true":
-            raise ValueError(f"Expected signed storage with the unsigned convention for {name}")
-        required = {"units", "valid_range", "_FillValue", "_Unsigned"}
-        if name.startswith("CMI"):
-            required.update(("scale_factor", "add_offset", "cell_methods", "ancillary_variables"))
-        else:
-            required.update(("flag_values", "flag_meanings"))
-        if missing := required.difference(attrs):
-            raise ValueError(f"{name} is missing {sorted(missing)}")
 
 
 def _rename_time(attrs: dict) -> dict:
@@ -83,7 +27,7 @@ def _write_metadata(raw: xr.Dataset, decoded: xr.Dataset, path: Path, digest: st
     # xarray handles the CF encoding of scalar and floating-point fill values.
     variables = {}
     for name, var in raw.variables.items():
-        if name in _FIELDS:
+        if name in NATIVE_FIELDS:
             continue
         if name in ("x", "y"):
             # JSON does not preserve the float32 type of the scale and offset.
@@ -108,7 +52,7 @@ def _write_fields(raw: xr.Dataset, path: Path) -> None:
     # One slot, one row of spatial chunks at a time. Never pass the signed
     # science values through the geographic store's scale/offset codecs.
     with ZarrStoreBuilder.from_existing(path, store={"type": "local"}) as store:
-        for name in _FIELDS:
+        for name in NATIVE_FIELDS:
             field = raw[name]
             attrs = {
                 k: v.tolist() if isinstance(v, np.ndarray | np.generic) else v
@@ -154,29 +98,18 @@ def build_native(
         for marker in ("zarr.json", ".zgroup", ".zarray")
     ):
         raise ValueError("Choose a destination outside existing Zarr stores")
-    original = source.stat()
-    with source.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if expected_sha256 is not None and digest != expected_sha256:
-        raise ValueError("Source SHA-256 mismatch")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent, prefix=".native-") as tmp:
         staged = Path(tmp) / "scan"
-        with GOESMultiCloudObservation.open_source(source) as raw:
-            if expected_observation_id is not None and raw.attrs.get("id") != expected_observation_id:
-                raise ValueError("Source observation ID mismatch")
-            decoded = xr.decode_cf(raw)
-            _validate_source(raw, decoded)
-            inspection = GOESMetadataCatalog().inspect_dataset(decoded, source_sha256=digest)
-            _write_metadata(raw, decoded, staged, digest, inspection["issues"])
-            _write_fields(raw, staged)
-        current = source.stat()
-        if (current.st_ino, current.st_size, current.st_mtime_ns) != (
-            original.st_ino,
-            original.st_size,
-            original.st_mtime_ns,
-        ):
-            raise ValueError("Source changed during conversion")
+        with source_revision(source) as (digest, _):
+            if expected_sha256 is not None and digest != expected_sha256:
+                raise ValueError("Source SHA-256 mismatch")
+            with open_source(source) as raw:
+                if expected_observation_id is not None and raw.attrs.get("id") != expected_observation_id:
+                    raise ValueError("Source observation ID mismatch")
+                decoded, inspection = GOESMetadataCatalog().inspect_native(raw, source_sha256=digest)
+                _write_metadata(raw, decoded, staged, digest, inspection["issues"])
+                _write_fields(raw, staged)
         if dest.exists() or dest.is_symlink():
             raise FileExistsError(dest)
         staged.rename(dest)

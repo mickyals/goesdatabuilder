@@ -14,7 +14,7 @@ import xarray as xr
 import zarr
 
 from goesdatabuilder import GOESMetadataCatalog, GOESMultiCloudObservation, build_native, read_native_point
-from goesdatabuilder.store.datasets.native import _validate_source
+from goesdatabuilder.data.goes.native import _validate_source
 from goesdatabuilder.store.zarrstore import ZarrStoreBuilder
 from tests.reference import DOCS, records, verified_source
 

@@ -8,7 +8,7 @@ GOES Data Builder provides a pipeline for transforming raw geostationary-project
 
 For a single full-disk source, [native conversion](#one-native-scan) preserves the fixed grid and the original quality flags. Choose the geographic pipeline when you need an interpolated latitude/longitude grid.
 
-For the native refactor, see the [current handoff](goesdatabuilder-docs/refactor/PLAN.md#current-handoff). The [16-pair requirement for prepared timesteps](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-timesteps) is a design decision awaiting implementation.
+For the native refactor, see the [current handoff](goesdatabuilder-docs/refactor/PLAN.md#current-handoff). The [full-disk catalogue](#measure-full-disk-support-and-daylight) can evaluate the [prepared timestep rule](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-timesteps). Multi-scan recovery and publication remain open.
 
 ### Key Features
 
@@ -168,6 +168,24 @@ plan_native(dict(reversed(sources.items())), expected=frozen)
 ```
 
 The daylight scan occupies slot 1 of the four-member group. The 2018 scan uses the same grid and a different DQF vocabulary, so it belongs to another group. Slots are stable within a frozen inventory. Replaying with `expected` checks the labels, revisions and assignments. Repeated bytes share a slot. Use `None` for an explicit gap. The planner infers no hourly cadence and stops on conflicting revisions.
+
+### Measure full-disk support and daylight
+
+Continue from the six-source example above. Request this pass when you need pixel evidence. A normal metadata scan leaves the science arrays unread.
+
+```python
+from goesdatabuilder import GOESMetadataCatalog
+
+catalog = GOESMetadataCatalog().scan_files(sources.values(), measure_full_disk=True)
+if not catalog.validation_errors.empty:
+    raise ValueError(catalog.validation_errors)
+catalog.to_csv("output/full-disk-catalog")
+loaded = GOESMetadataCatalog.from_csv("output/full-disk-catalog")
+print(loaded.observations[["time", "daylight_fraction"]])
+print(loaded.full_disk_selection(plan)[["time", "status", "reason"]])
+```
+
+Each full disk needs all 16 CMI fields and their matching DQFs. Retain reflective C01–C06 even when completely dark. Each of C07–C16 needs at least one jointly observed pixel. Daylight fraction estimates the share of Earth-facing centres with the Sun above the horizon at observation time. The [catalogue guide](goesdatabuilder-docs/data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) explains the counts and unresolved cases. Eligibility alone cannot establish that the arrays were stored.
 
 ### Pipeline Usage
 

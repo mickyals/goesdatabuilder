@@ -17,6 +17,7 @@ from goesdatabuilder.data.goes.multicloudcatalog import GOESMetadataCatalog
 from goesdatabuilder.utils.config import ConfigDefault, ConfigError, ConfigMixin
 
 from . import multicloudconstants
+from .native import open_source
 
 logger = logging.getLogger(__name__)
 
@@ -145,10 +146,7 @@ class GOESMultiCloudObservation(ConfigMixin):
             files, validate=False, sort=False, chunk_size=self._chunk_size, engine=self._engine, parallel=self._parallel
         )
 
-    @staticmethod
-    def open_source(path: str | PathLike, *, engine: str = "netcdf4") -> xr.Dataset:
-        """Open one packed source directly. Use as a context manager to own the handle."""
-        return xr.open_dataset(path, engine=engine, decode_cf=False, chunks=None, cache=False)
+    open_source = staticmethod(open_source)
 
     @property
     def ds(self) -> xr.Dataset:

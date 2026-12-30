@@ -1,10 +1,25 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**29 December 2026 · M02 GROUP complete · Prepared timestep rule agreed**
+**30 December 2026 · M02 full-disk catalogue measurements and selection**
 
 ## Current handoff
 
-**Implementation is paused after GROUP.** The researcher requested discussion before further work. The [16-pair rule](GOES-refactor-framework.md#prepared-timesteps) now governs the final prepared dataset. It still needs implementation and end-to-end verification. The latest request in a new chat determines scope.
+The full-disk catalogue now measures all 16 CMI/DQF pairs and estimates daylight. The [run record](runs/2026-12-30-full-disk.md) identifies the uncommitted changes on `refactor/native-goes-zarr` from `7f0f1191936c5a849a894d3777cf30b426643663`. See the [example](../../README.md#measure-full-disk-support-and-daylight), [decision rule](GOES-refactor-framework.md#prepared-timesteps) and [current run ledger](runs/2026-12-30-full-disk.csv). No staging, dependency changes or production publication took place. Earlier run snapshots are unchanged.
+
+**The researcher's 30 December clarification supersedes the earlier all-band positive-count rule.** Work on full ABI-L2-MCMIPF images. Require the 32 matched fields and measured counts for every band. Retain C01–C06 even with zero recorded pairs. Require at least one jointly observed pair for each of C07–C16. Daylight fraction uses the source observation time and Earth-viewing centres. It never gates a scan. The Toronto address and row 681 controls test navigation and missingness only.
+
+| Check | Result and limit |
+|---|---|
+| Full-disk evidence | The [six verified revisions](goes16-point-checks.csv) were eligible before and after CSV reload. All [96 band counts](runs/2026-12-30-full-disk-counts.csv) matched direct NetCDF4. All [six daylight comparisons](runs/2026-12-30-illumination.csv) matched the Earth counts exactly. The largest absolute difference in fraction was below 0.000018. |
+| Controlled changes | On a private copy, setting C01–C06 entirely to fill preserved eligibility under the changed revision. A separate CSV trial with zero joint support on C07 was excluded. Missing evidence remained unresolved. None of the six originals had a whole unsupported band. The [legacy catalogue examples](REAL-DATA.md#legacy-csv-observations) still need original-file verification. |
+| Source ownership | Catalogue, planner and native writer now share revision checks and native inspection. The [read audit](runs/2026-12-30-full-disk.md#read-audit) found a single pass through each science field during measurement and none during ordinary catalogue inspection or planning. The GROUP plan digest is unchanged. A point read on the second concatenated scan now uses that scan's ID and filename. The run records the earlier identity and time-diagnostic failures. |
+| Regression suite | The [final run](runs/2026-12-30-full-disk.md#verification) passed all 27 tests without skips. The fresh-process single-scan check again matched all 941,432,832 signed codes. |
+| Remaining acceptance | 11 prior passes and 15 open cases. PREPARED remains unrun end to end. The selection report cannot prove a stored timestep complete. RESUME and PUBLISH remain open. |
+
+### Next bounded implementation
+
+1. **RESUME** is the first unfinished storage behaviour. Use the six verified originals and disposable destinations. The recommendation is to rebuild only an interrupted slot in full and never rewrite a verified complete slot. Confirm the recovery unit before adopting it. Require the same source digest, group, slot, time, bounds, 32 fields, definitions and catalogue binding. Reopen in a new process after interruption between fields and again after catalogue persistence. Reverse discovery order and compare against a clean generation.
+2. **PREPARED and PUBLISH** require independent comparison of every selected field and its flags, masks, counts and addresses. A complete all-fill reflective field and an interrupted write must remain distinguishable. Keep the previous generation readable on failure. Defer production release, hourly precedence and chunk or sharding decisions to their own checks.
 
 ### Start here
 
@@ -19,7 +34,11 @@ git log -3 --oneline
 
 Read [AGENTS.md](../../AGENTS.md), the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework and accepted decisions](GOES-refactor-framework.md#accepted-decisions--29-december-2026), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [GROUP commands](runs/2026-12-29-group.md#commands-and-settings) for the Python 3.14.2 environment, `M02_CACHE`, `M01_SOURCE` and tests. Full scenes, local catalogues and disposable stores live outside Git. A missing required original blocks the affected claim.
 
-### What has passed
+## Previous handoff · M02 GROUP
+
+The following 29 December discussion prompt and its positive-count rule are historical. Use the current handoff above for today's scope.
+
+### What had passed
 
 | Revision | Verified behaviour | Limit |
 |---|---|---|

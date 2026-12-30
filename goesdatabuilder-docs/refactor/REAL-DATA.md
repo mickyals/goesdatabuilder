@@ -1,6 +1,6 @@
 # Real-data test protocol
 
-**Source** — [University of Toronto THREDDS catalogue](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/catalog.html) → [GOES16 · ABI-L2-MCMIPF](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/GOES16/ABI-L2-MCMIPF/catalog.html). The example query is in Toronto, Ontario, Canada. Use UTC for scan times and zero-based row, column in file order.
+**Source** — [University of Toronto THREDDS catalogue](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/catalog.html) → [GOES16 · ABI-L2-MCMIPF](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/GOES16/ABI-L2-MCMIPF/catalog.html). Full-disk tests cover the complete source arrays. Toronto is one navigation control. Use UTC for scan times and zero-based row, column in file order.
 
 **Acceptance rule.** Every scientific case in [acceptance.csv](acceptance.csv) names its real inputs. Use a verified cache, the original source or a recorded real extract where the case permits it. Report an unavailable required input as blocked. A mock, random array, successful metadata request, skipped test or download alone cannot pass a scientific case. Controlled corruptions, faults, query positions and weights supplement a real positive example. Identify the change explicitly and keep the source intact.
 
@@ -66,15 +66,17 @@ PAIR-01 uses row 681, columns 4501 and 4502 in the daylight file. Keep the code 
 
 ## Prepared timestep checks
 
-**PREPARED is unrun.** The [16-pair rule](GOES-refactor-framework.md#prepared-timesteps) has independent source controls. The checks below still need an implementation that selects, writes and reopens a prepared dataset. Use the six originals and the [GROUP environment and cache variables](runs/2026-12-29-group.md#commands-and-settings).
+**PREPARED remains unrun end to end.** The [catalogue run](runs/2026-12-30-full-disk.md) checks full-disk source inspection and selection. A disposable prepared Zarr generation still needs to be written, interrupted, recovered and independently reopened. Use the six originals and the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings).
 
-On 29 December 2026, direct NetCDF reads at the [manifest](goes16-point-checks.csv) addresses gave 16 pairs at each of the six Toronto points. The daylight case also supplies a positive and a negative example one column apart. Each test below uses just the indicated cells as its entire requested domain.
+Measure each of the 16 pairs over every native row and column. Count co-located non-fill CMI and non-fill declared DQF, including a measured CMI zero and declared nonzero flags. Inspect all 32 fields and preserve the original arrays. C01–C06 remain eligible even if a whole reflective band has zero pairs. Require positive counts on each of C07–C16. Unknown counts need inspection. Measure daylight separately using only Earth-facing centres, as specified in the [full-disk rule](GOES-refactor-framework.md#prepared-timesteps).
 
-| G16-20240628-18 domain | Direct source evidence | Expected prepared selection |
+The [manifest](goes16-point-checks.csv) points and the two neighbouring pixels below test navigation, pairing and missingness. No point chooses which full disks are included.
+
+| G16-20240628-18 control | Direct source evidence | Expected behaviour |
 |---|---|---|
-| Row 681, column 4501 | All 16 pairs present. C15 is 2314 with DQF 0. | Include this timestep. |
-| Row 681, column 4502 | 15 pairs present. C13 is 2422 with DQF 0. C15 is signed fill −1 with DQF 3. | Exclude this timestep for this domain. Retain the native C13, C15 mask and flag 3. |
-| Row 681, both columns | Each band has support at 4501. C15 has one jointly observed cell. | Include this timestep. Keep the missing value at 4502. |
+| Row 681, column 4501 | All 16 pairs present. C15 is 2314 with DQF 0. | Count one C15 pair. |
+| Row 681, column 4502 | 15 pairs present. C13 is 2422 with DQF 0. C15 is signed fill −1 with DQF 3. | Keep the C13 reading and the C15 mask and flag. No C15 pair here. |
+| Entire original | 23,046,007 C15 pairs across 5,424 × 5,424 addresses. | Include this full disk with the missing value at 4502 intact. |
 
 From the repository root, reproduce the single-cell counts independently of the library selector. The final column lists bands without a pair and their signed measurement and flag codes.
 
@@ -105,8 +107,8 @@ PY
 
 For software acceptance, hold the requested grid, mask, source revisions and quality rule fixed.
 
-1. Independently count pairs in each domain using the original signed values. Compare exact per-band counts, keys and reasons before export and after CSV reload. Include the [2017 zero with DQF 2](#1-native-codes-and-navigation). Treat an unmeasured count as unknown. A measured count of zero is conclusive for that band and domain.
-2. Verify the complete selected revision set and all exclusions. In disposable copies remove one band row, duplicate another, substitute a full-disk count for a crop, and attach a DQF from another revision in separate trials. These cases must fail verification even when table sizes or array shapes look plausible.
+1. Compare the [independent full-disk counts](runs/2026-12-30-full-disk-counts.csv), source keys and selection reasons before export and after CSV reload. Check the [2017 zero with DQF 2](#1-native-codes-and-navigation). Reproduce the [illumination controls](runs/2026-12-30-illumination.csv) using independent navigation and solar position.
+2. In separate disposable copies remove a band row, duplicate another, change a grid or rule and cross-link a DQF. These inputs cannot establish eligibility. Inject all-fill reflective pairs with the fields still present and verify retention. Confirm that a measured zero for C07 excludes a revision. Separate these controlled trials from the original observations.
 3. Interrupt a write after CMI and before its DQF, then repeat after catalogue persistence. Check [RESUME and PUBLISH](acceptance.csv) against a clean run. A partially written timestep with one observed cell must still fail completion. A faithfully copied all-fill field may be complete in native storage.
 4. Reopen the prepared candidate in a fresh process. Independently compare the catalogue and planned selection with all 32 arrays at every included time. Verify revision, grid, time bounds, masks, flag meanings, paired counts and complete block contents against the specified product. Require the previous generation to remain readable on failure.
 

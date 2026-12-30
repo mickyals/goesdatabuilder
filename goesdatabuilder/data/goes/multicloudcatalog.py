@@ -3,7 +3,7 @@ GOES Metadata Catalog Module.
 
 This module provides the GOESMetadataCatalog class for comprehensive scanning and cataloging
 of GOES ABI L2+ NetCDF files. It operates in a lightweight, memory-efficient manner by extracting
-only metadata without loading full data arrays, making it suitable for processing large datasets.
+only metadata by default. An explicit full-disk scan also measures paired pixel support.
 
 The module implements a complete workflow for:
 - File validation using GOES naming conventions and structural requirements
@@ -17,9 +17,9 @@ Author: GOES Data Builder Team
 Version: 1.0.1
 """
 
-import hashlib
 import json
 import logging
+import re
 from collections.abc import Iterable
 from datetime import datetime
 from os import PathLike
@@ -34,10 +34,10 @@ from tqdm import tqdm
 from goesdatabuilder.utils.config import ConfigDefault, ConfigError, ConfigMixin, get_config
 
 from . import multicloudconstants
+from .native import _validate_source, daylight_counts, grid_id, open_source, source_revision, validate_references
 
 logger = logging.getLogger(__name__)
 
-CF_LINKS = ("coordinates", "bounds", "grid_mapping", "ancillary_variables")
 _TIME_COLUMNS = (
     "time_coverage_start",
     "time_coverage_end",
@@ -53,20 +53,95 @@ _TABLES = {
     "validation_errors.csv": "_validation_errors",
 }
 _REVISION = ("observation_id", "dataset_name", "source_sha256")
+_SUPPORT_RULE = "abi-full-disk-joint-v1"
+_COUNTS = ("joint_observed_count", "cmi_missing_count", "dqf_missing_count", "dqf_undeclared_count")
+_INTEGER_COLUMNS = ("outlier_count", "grid_height", "grid_width", "earth_pixel_count", "daylight_pixel_count", *_COUNTS)
 
 
-def validate_references(ds: xr.Dataset) -> None:
-    """Resolve the ABI variable references in a packed or CF-decoded source."""
-    for name, var in ds.variables.items():
-        for key in CF_LINKS:
-            # xarray moves decoded coordinate references into the encoding.
-            for ref in var.attrs.get(key, var.encoding.get(key, "")).split():
-                if ref not in ds.variables:
-                    raise ValueError(f"{name} has a dangling {key} reference to {ref}")
-        if name.startswith("CMI_C") and "ancillary_variables" in var.attrs:
-            expected = f"DQF_{name[-3:]}"
-            if expected not in var.attrs["ancillary_variables"].split():
-                raise ValueError(f"{name} must reference its own quality field {expected}")
+def _decode_source(raw: xr.Dataset) -> xr.Dataset:
+    # CF time decoding samples both endpoints before inspection reads the values.
+    # Keep only the scalar time and two bounds in memory across these accesses.
+    for name, size in (("t", 1), ("time_bounds", 2)):
+        if name in raw.variables and raw.variables[name].size == size:
+            raw.variables[name].load()
+    return xr.decode_cf(raw)
+
+
+def _band_support(cmi: xr.DataArray, dqf: xr.DataArray) -> dict[str, int]:
+    """Count joint support over the full source rectangle in bounded, aligned stripes."""
+    counts = dict.fromkeys(_COUNTS, 0)
+    # Two source chunk rows on the reference files.
+    stripe = 452
+    for start in range(0, cmi.sizes["y"], stripe):
+        rows = slice(start, start + stripe)
+        x, q = cmi.isel(y=rows).values, dqf.isel(y=rows).values
+        missing_x = x == cmi.attrs["_FillValue"]
+        missing_q = q == dqf.attrs["_FillValue"]
+        declared = np.isin(q, dqf.attrs["flag_values"])
+        counts["cmi_missing_count"] += int(np.count_nonzero(missing_x))
+        counts["dqf_missing_count"] += int(np.count_nonzero(missing_q))
+        counts["dqf_undeclared_count"] += int(np.count_nonzero(~missing_q & ~declared))
+        counts["joint_observed_count"] += int(np.count_nonzero(~missing_x & ~missing_q & declared))
+    return counts
+
+
+def _time_issues(attrs: dict) -> list[str]:
+    issues = []
+    for prefix, label in (("time_coverage", "scan"), ("time_bounds", "coordinate")):
+        start, end = attrs.get(f"{prefix}_start"), attrs.get(f"{prefix}_end")
+        if pd.isna(start) or pd.isna(end) or start >= end:
+            issues.append(f"Missing or non-increasing {label} bounds")
+        if pd.isna(attrs.get("time")) or pd.isna(start) or pd.isna(end) or not start <= attrs["time"] <= end:
+            issues.append(f"Missing observation time or time outside {label} bounds")
+    return issues
+
+
+def _full_disk_decision(slot: dict, observations: list, bands: list, quality: list) -> tuple[str, str]:
+    """Check one planned revision. Unresolved evidence takes precedence over exclusion."""
+    if len(observations) != 1 or len(quality) != 1:
+        return "unresolved", "Expected one observation and one keyed quality row"
+    obs = observations[0]
+    for row in (obs, *quality, *bands):
+        if any(row.get(key) != slot[key] for key in ("observation_id", "dataset_name")):
+            return "unresolved", "Conflicting source identity"
+    if any(obs.get(key) != slot[key] for key in ("platform_id", "instrument_id", "scene_id")):
+        return "unresolved", "Conflicting instrument or scene"
+    if _time_issues(obs) or [obs[k].isoformat() for k in ("time", "time_bounds_start", "time_bounds_end")] != [
+        slot["time"],
+        *slot["time_bounds"],
+    ]:
+        return "unresolved", "Invalid or conflicting scan time or bounds"
+    if obs.get("support_rule") != _SUPPORT_RULE or obs.get("grid_id") != slot["grid"]:
+        return "unresolved", "Missing full-disk measurement or conflicting grid or rule"
+    height, width = obs.get("grid_height"), obs.get("grid_width")
+    if any(not isinstance(n, int) or n <= 0 for n in (height, width)):
+        return "unresolved", "Missing or invalid full-disk dimensions"
+    size = height * width
+    ids = [b.get("band") for b in bands]
+    invalid = [f"C{b:02d}" for b in multicloudconstants.ALL_BANDS if ids.count(b) != 1]
+    if invalid or len(ids) != len(multicloudconstants.ALL_BANDS):
+        return "unresolved", "Missing, duplicate or unexpected band rows " + ", ".join(invalid)
+    excluded = []
+    for row in bands:
+        band = row["band"]
+        if not isinstance(band, int):
+            return "unresolved", "Invalid band number"
+        if row.get("grid_id") != slot["grid"] or row.get("support_rule") != _SUPPORT_RULE:
+            return "unresolved", f"C{band:02d} grid or rule mismatch"
+        if row.get("has_cmi") is not True or row.get("has_dqf") is not True:
+            return "unresolved", f"C{band:02d} missing CMI or DQF"
+        counts = [row.get(key) for key in _COUNTS]
+        if any(not isinstance(n, int) or not 0 <= n <= size for n in counts):
+            return "unresolved", f"C{band:02d} missing or invalid counts"
+        joint, cm, qm, unknown = counts
+        # Intersection bounds from the two marginal missing counts.
+        if not size - cm - qm - unknown <= joint <= size - max(cm, qm + unknown):
+            return "unresolved", f"C{band:02d} inconsistent counts"
+        if band in multicloudconstants.BRIGHTNESS_TEMP_BANDS and joint == 0:
+            excluded.append(f"C{band:02d}")
+    if excluded:
+        return "excluded", "No joint support for " + ", ".join(sorted(excluded))
+    return "eligible", ""
 
 
 def _catalog_dir(output_dir: str | PathLike | None) -> Path:
@@ -78,7 +153,7 @@ class GOESMetadataCatalog(ConfigMixin):
     """
     Scans GOES files and builds metadata catalog.
 
-    Lightweight -- opens files only for attrs, not full arrays.
+    Metadata-only by default. Request measure_full_disk for packed pixel counts.
 
     Usage:
         catalog = GOESMetadataCatalog()
@@ -121,6 +196,7 @@ class GOESMetadataCatalog(ConfigMixin):
         engine: str = ConfigDefault("data_access", "engine"),
         *,
         hash_source: bool = False,
+        measure_full_disk: bool = False,
     ) -> dict | None:
         """
         Scan a single GOES file and extract metadata.
@@ -128,6 +204,7 @@ class GOESMetadataCatalog(ConfigMixin):
         Args:
             file_path: Path to the GOES NetCDF file to scan
             hash_source: Also read the file bytes once for SHA-256 revision evidence.
+            measure_full_disk: Measure all packed pairs. Implies hashing.
 
         Returns
         -------
@@ -138,14 +215,6 @@ class GOESMetadataCatalog(ConfigMixin):
             - 'issues': Missing optional counts and temporal inconsistencies
             Returns None if validation fails or file cannot be processed
 
-        Process:
-            1. Validate file naming pattern and accessibility
-            2. Open file with xarray (metadata only, no data arrays)
-            3. Extract global attributes and validate orbital consistency
-            4. Extract band statistics for all 16 ABI bands
-            5. Extract data quality metrics
-            6. Close file immediately to conserve memory
-            7. Log any validation errors
         """
         if not isinstance(file_path, Path):
             file_path = Path(file_path)
@@ -157,19 +226,13 @@ class GOESMetadataCatalog(ConfigMixin):
             return None
 
         try:
-            before = file_path.stat()
-            digest = None
-            if hash_source:
-                with file_path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            with xr.open_dataset(file_path, engine=engine, chunks=None) as ds:
-                metadata = self.inspect_dataset(ds, source_sha256=digest)
-            after = file_path.stat()
-            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
-                raise ValueError("Source changed during inspection")
-            metadata["global_attrs"].update(
-                file_path=str(file_path.absolute()), file_size_mb=before.st_size / (1024**2)
-            )
+            with source_revision(file_path, hash_source=hash_source or measure_full_disk) as (digest, size):
+                with open_source(file_path, engine=engine) as raw:
+                    if measure_full_disk:
+                        _, metadata = self.inspect_native(raw, source_sha256=digest, measure_full_disk=True)
+                    else:
+                        metadata = self.inspect_dataset(_decode_source(raw), source_sha256=digest)
+            metadata["global_attrs"].update(file_path=str(file_path.absolute()), file_size_mb=size / (1024**2))
             return metadata
 
         except Exception as e:
@@ -183,23 +246,55 @@ class GOESMetadataCatalog(ConfigMixin):
         Keep reported issues separate from invalid source identities and broken
         references. The latter cannot safely bind the measurements to a scan.
         """
+        validate_references(ds)
+        return self._extract_record(ds, source_sha256)
+
+    def inspect_native(
+        self, raw: xr.Dataset, *, source_sha256: str, measure_full_disk: bool = False
+    ) -> tuple[xr.Dataset, dict]:
+        """Validate one caller-owned packed source, returning a lazy decoded view and catalogue record.
+
+        Supply the digest of this file. Consume the view before closing the raw dataset.
+        Only a full-disk measurement reads science arrays.
+        """
+        decoded = _decode_source(raw)
+        _validate_source(raw, decoded)
+        record = self._extract_record(decoded, source_sha256)
+        if measure_full_disk:
+            if not source_sha256 or not re.fullmatch("[0-9a-f]{64}", source_sha256):
+                raise ValueError("Full-disk evidence requires a source SHA-256")
+            attrs = record["global_attrs"]
+            grid = grid_id(raw, decoded)
+            attrs.update(
+                grid_id=grid, grid_height=raw.sizes["y"], grid_width=raw.sizes["x"], support_rule=_SUPPORT_RULE
+            )
+            attrs.update(
+                daylight_method="usno-geometric-midpoint-v1",
+                earth_pixel_count=None,
+                daylight_pixel_count=None,
+                daylight_fraction=None,
+            )
+            if not _time_issues(attrs):
+                earth, lit = daylight_counts(decoded)
+                attrs.update(earth_pixel_count=earth, daylight_pixel_count=lit, daylight_fraction=lit / earth)
+            for stats in record["band_statistics"]:
+                band = stats["band"]
+                stats.update(grid_id=grid, support_rule=_SUPPORT_RULE)
+                stats.update(_band_support(raw[f"CMI_C{band:02d}"], raw[f"DQF_C{band:02d}"]))
+        return decoded, record
+
+    def _extract_record(self, ds: xr.Dataset, source_sha256: str | None) -> dict:
         attrs = self._extract_global_attrs(ds)
         if not attrs.get("observation_id") or not attrs.get("dataset_name"):
             raise ValueError("Missing observation ID or source dataset name")
         valid, message = self._validate_orbital_consistency(attrs)
         if not valid:
             raise ValueError(message)
-        validate_references(ds)
         attrs["source_sha256"] = source_sha256
         revision = {name: attrs[name] for name in _REVISION}
         bands = self._extract_band_statistics(ds)
         issues = [f"Missing outlier count for C{b['band']:02d}" for b in bands if b["outlier_count"] is None]
-        for prefix, label in (("time_coverage", "scan"), ("time_bounds", "coordinate")):
-            start, end = attrs[f"{prefix}_start"], attrs[f"{prefix}_end"]
-            if pd.isna(start) or pd.isna(end) or start >= end:
-                issues.append(f"Missing or non-increasing {label} bounds")
-            if pd.isna(attrs["time"]) or not start <= attrs["time"] <= end:
-                issues.append(f"Missing observation time or time outside {label} bounds")
+        issues.extend(_time_issues(attrs))
         attrs["inspection_issues"] = json.dumps(issues)
         return {
             "global_attrs": attrs,
@@ -208,13 +303,16 @@ class GOESMetadataCatalog(ConfigMixin):
             "issues": issues,
         }
 
-    def scan_files(self, file_paths: Iterable[str, PathLike], *, hash_sources: bool = False) -> "GOESMetadataCatalog":
+    def scan_files(
+        self, file_paths: Iterable[str | PathLike], *, hash_sources: bool = False, measure_full_disk: bool = False
+    ) -> "GOESMetadataCatalog":
         """
         Scan multiple GOES files and build the catalog.
 
         Args:
             file_paths: List of file paths to scan
             hash_sources: Measure the content digest for every file.
+            measure_full_disk: Measure all packed pairs. Implies hashing.
 
         Returns
         -------
@@ -243,7 +341,7 @@ class GOESMetadataCatalog(ConfigMixin):
         with tqdm(total=len(file_paths), desc="Scanning files") as pbar:
             for file_path in file_paths:
                 try:
-                    metadata = self.scan_file(file_path, hash_source=hash_sources)
+                    metadata = self.scan_file(file_path, hash_source=hash_sources, measure_full_disk=measure_full_disk)
 
                     if metadata:
                         observations.append(metadata["global_attrs"])
@@ -262,10 +360,11 @@ class GOESMetadataCatalog(ConfigMixin):
         if observations:
             new_obs_df = pd.DataFrame(observations)
             new_stats_df = pd.DataFrame(band_stats_list)
-            new_stats_df["outlier_count"] = new_stats_df["outlier_count"].astype("Int64")
             new_dq_df = pd.DataFrame(data_quality_list)
             for frame in (new_obs_df, new_stats_df, new_dq_df):
                 frame["source_sha256"] = frame["source_sha256"].astype("str")
+                for column in frame.columns.intersection(_INTEGER_COLUMNS):
+                    frame[column] = frame[column].astype("Int64")
             self._observations = pd.concat([self._observations, new_obs_df], ignore_index=True)
             self._band_statistics = pd.concat([self._band_statistics, new_stats_df], ignore_index=True)
             self._data_quality = pd.concat([self._data_quality, new_dq_df], ignore_index=True)
@@ -276,7 +375,12 @@ class GOESMetadataCatalog(ConfigMixin):
         return self
 
     def scan_directory(
-        self, directory: str | PathLike, pattern: str = "**/*.nc", *, hash_sources: bool = False
+        self,
+        directory: str | PathLike,
+        pattern: str = "**/*.nc",
+        *,
+        hash_sources: bool = False,
+        measure_full_disk: bool = False,
     ) -> "GOESMetadataCatalog":
         """
         Scan all GOES files in a directory matching a pattern.
@@ -284,6 +388,8 @@ class GOESMetadataCatalog(ConfigMixin):
         Args:
             directory: Directory path to search for files
             pattern: Glob pattern for file matching (default: '**/*.nc')
+            hash_sources: Measure the content digest for every file.
+            measure_full_disk: Measure all packed pairs and daylight. Implies hashing.
 
         Returns
         -------
@@ -316,7 +422,7 @@ class GOESMetadataCatalog(ConfigMixin):
         logger.info(f"Found {len(file_paths)} files in {directory}")
 
         # Scan the files
-        return self.scan_files(file_paths, hash_sources=hash_sources)
+        return self.scan_files(file_paths, hash_sources=hash_sources, measure_full_disk=measure_full_disk)
 
     ############################################################################################
     # VALIDATION
@@ -494,7 +600,7 @@ class GOESMetadataCatalog(ConfigMixin):
         """
         band_stats = []
 
-        for band in range(1, 17):
+        for band in multicloudconstants.ALL_BANDS:
             band_str = f"C{band:02d}"
 
             stats = {
@@ -502,23 +608,15 @@ class GOESMetadataCatalog(ConfigMixin):
                 "band": band,
             }
 
-            # Reflectance stats (bands 1-6)
-            if band <= 6:
-                for stat_type in ["min", "max", "mean", "std_dev"]:
-                    var_name = f"{stat_type}_reflectance_factor_{band_str}"
-                    if var_name in ds:
-                        value = ds[var_name].values
-                        stats[f"{stat_type}_reflectance"] = float(value) if np.isscalar(value) else float(value.item())
-
-            # Brightness temperature stats (bands 7-16)
-            else:
-                for stat_type in ["min", "max", "mean", "std_dev"]:
-                    var_name = f"{stat_type}_brightness_temperature_{band_str}"
-                    if var_name in ds:
-                        value = ds[var_name].values
-                        stats[f"{stat_type}_brightness_temp"] = (
-                            float(value) if np.isscalar(value) else float(value.item())
-                        )
+            kind, label = (
+                ("reflectance_factor", "reflectance")
+                if band in multicloudconstants.REFLECTANCE_BANDS
+                else ("brightness_temperature", "brightness_temp")
+            )
+            for metric in ("min", "max", "mean", "std_dev"):
+                var_name = f"{metric}_{kind}_{band_str}"
+                if var_name in ds:
+                    stats[f"{metric}_{label}"] = float(ds[var_name].values.item())
 
             # Outlier count (all bands)
             outlier_var = f"outlier_pixel_count_{band_str}"
@@ -529,6 +627,7 @@ class GOESMetadataCatalog(ConfigMixin):
             # Check if CMI exists for this band
             cmi_var = f"CMI_{band_str}"
             stats["has_cmi"] = cmi_var in ds
+            stats["has_dqf"] = f"DQF_{band_str}" in ds
 
             band_stats.append(stats)
 
@@ -597,7 +696,9 @@ class GOESMetadataCatalog(ConfigMixin):
             path = root / filename
             exists = path.is_file() and path.stat().st_size > 0
             if frame.empty:
-                if exists and not append and attr == "_validation_errors":
+                if exists and not append and attr != "_validation_errors":
+                    raise ValueError(f"Empty snapshot would leave stale {filename}. Choose a new directory")
+                if exists and not append:
                     # Do not carry errors from an earlier snapshot into a clean one.
                     pending[path] = pd.read_csv(path, nrows=0), False
                 continue
@@ -623,7 +724,14 @@ class GOESMetadataCatalog(ConfigMixin):
             path = root / filename
             if not path.is_file() or (attr == "_validation_errors" and path.stat().st_size == 0):
                 continue
-            frame = pd.read_csv(path, dtype={"source_sha256": "str", "outlier_count": "Int64"})
+            frame = pd.read_csv(
+                path,
+                dtype={
+                    "source_sha256": "str",
+                    "grid_id": "str",
+                    **dict.fromkeys(_INTEGER_COLUMNS, "Int64"),
+                },
+            )
             if attr == "_observations":
                 for key in _TIME_COLUMNS:
                     if key in frame:
@@ -718,6 +826,35 @@ class GOESMetadataCatalog(ConfigMixin):
             Returns a copy to prevent accidental modification of internal data.
         """
         return self._data_quality.copy()
+
+    def full_disk_selection(self, plan: dict) -> pd.DataFrame:
+        """Report eligibility for each unique revision of a plan_native inventory.
+
+        Match evidence by SHA-256, never by CSV order, file path or hour. A
+        missing inventory entry has no revision or slot. Keep the plan to track
+        those gaps. This report makes no claim about storage completion.
+        """
+        tables = (self._observations, self._band_statistics, self._data_quality)
+        indices = [t.groupby("source_sha256", sort=False).indices if "source_sha256" in t else {} for t in tables]
+        decisions = []
+        for digest, slot in plan["slots"].items():
+            rows = [
+                table.iloc[index[digest]].to_dict("records") if digest in index else []
+                for table, index in zip(tables, indices, strict=True)
+            ]
+            status, reason = _full_disk_decision(slot, *rows)
+            decisions.append(
+                {
+                    "source_sha256": digest,
+                    "observation_id": slot["observation_id"],
+                    "dataset_name": slot["dataset_name"],
+                    "time": slot["time"],
+                    "grid_id": slot["grid"],
+                    "status": status,
+                    "reason": reason,
+                }
+            )
+        return pd.DataFrame(decisions).sort_values(["time", "source_sha256"], ignore_index=True)
 
     def get_files_for_period(
         self, start: datetime = datetime.min, end: datetime = datetime.max, **filters: Any

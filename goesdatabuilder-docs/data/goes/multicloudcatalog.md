@@ -1,6 +1,6 @@
 # GOESMetadataCatalog
 
-Use `GOESMetadataCatalog` to inspect GOES ABI MCMIP NetCDF headers and scalar metrics. The catalog reads one file at a time. It does not regrid pixels, choose between rival scans, or assign Zarr slots.
+Use `GOESMetadataCatalog` to inspect GOES ABI MCMIP NetCDF headers and scalar metrics. Request `measure_full_disk=True` to measure the 16 pairs and daylight on the original fixed grid. The catalog reads one file at a time. It does not regrid pixels, choose between rival scans, or assign Zarr slots.
 
 ## Export and rediscover inputs
 
@@ -63,17 +63,35 @@ Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band
 | File | Contents |
 |---|---|
 | `observations.csv` | Promoted source attributes, absolute path, size in MiB, timestamp, bounds, digest and `inspection_issues` as a JSON list |
-| `band_statistics.csv` | 16 rows per scan with the band number, CMI presence, reported min, max, mean, standard deviation and nullable outlier count |
+| `band_statistics.csv` | 16 rows per scan with the band number, CMI and DQF presence, reported min, max, mean, standard deviation and nullable outlier count |
 | `global_data_quality.csv` | Source identity and the reported GRB and L0 error percentages |
 | `validation_errors.csv` | Rejected paths, error messages and timestamps. A clean export may omit this table. |
 
-The `observations`, `band_statistics`, `data_quality` and `validation_errors` properties return copies. The statistics are the scalars reported by the source. A non-fill statistic can fall outside its declared range. The catalog keeps that value without clipping it or substituting a newly computed statistic.
+The `observations`, `band_statistics`, `data_quality` and `validation_errors` properties return copies. The min, max, mean, standard deviation, outlier count and error percentages are the scalars reported by the source. A non-fill statistic can fall outside its declared range. The catalog keeps that value without clipping it or substituting a newly computed statistic.
 
 ### What a catalogue row can establish
 
-The current `has_cmi` column reports whether the variable exists. The reported means, outlier counts and GRB/L0 percentages cannot establish a valid CMI and DQF pair at a given location. The current CSVs lack a per-band DQF presence check and measured joint counts. Loading the tables or calling `get_valid_files()` does not establish prepared eligibility.
+`has_cmi` and `has_dqf` indicate field presence. Reported means and error rates do not measure joint support. Use the [full-disk example](../../../README.md#measure-full-disk-support-and-daylight) for that question. Use a new directory for this schema.
 
-The [prepared timestep rule](../../refactor/GOES-refactor-framework.md#prepared-timesteps) is awaiting implementation. Reuse the source revision and band keys. Scope measured counts to the grid, included cells and rule used to compute them. Resolve duplicate or incomplete evidence before selection and retain excluded revisions with reasons. Never infer a zero count from a blank optional metric. Keep older CSVs readable and write any expanded schema to a separate directory.
+`scan_file`, `scan_files` and `scan_directory` accept `measure_full_disk=True`. Each measured scan takes a SHA-256 byte pass and one packed NetCDF open. It checks the full ordered axes and field links, reads aligned strips of both fields and measures daylight from the scan geometry. With an already open packed dataset and a digest you have verified independently, `decoded, record = catalog.inspect_native(raw, source_sha256=digest, measure_full_disk=True)` performs the same inspection. Use the decoded view before closing the source. The planner and writer recheck revisions independently.
+
+| Location | Measured evidence |
+|---|---|
+| Both tables | `grid_id` from the same ordered axes and projection as the native plan, and `support_rule=abi-full-disk-joint-v1` |
+| `observations.csv` | `grid_height`, `grid_width`, `daylight_method`, `earth_pixel_count`, `daylight_pixel_count`, `daylight_fraction` |
+| `band_statistics.csv` | `joint_observed_count`, `cmi_missing_count`, `dqf_missing_count`, `dqf_undeclared_count` |
+
+Support counts use the entire native rectangle, including space. Joint support requires non-fill CMI with its own non-fill declared DQF at the same address. Missing counts refer to each field’s signed fill code. An undeclared non-fill flag has its own count. Preserve measured zeroes and all native flags. These counts do not impose a DQF 0 filter.
+
+`daylight_fraction` is `daylight_pixel_count / earth_pixel_count` in [0, 1]. The [geometric method](../../refactor/GOES-refactor-framework.md#prepared-timesteps) excludes space and uses the decoded scan time. The formula does not inspect brightness or flags. Time issues leave illumination unmeasured. Missing optional outlier counts do not invalidate the observation.
+
+`full_disk_selection(plan)` takes a [native plan](../../../README.md#plan-native-groups) and returns one decision per unique revision. It leaves the catalogue intact. Inventory labels with no file remain gaps in the plan. Keep the decision table with that plan.
+
+- **Eligible** requires an unambiguous revision, a keyed global quality record and all 16 measured CMI/DQF pairs. C01–C06 may have zero joint support. Each of C07–C16 requires a positive count.
+- **Excluded** identifies the emissive bands with confirmed zero support.
+- **Unresolved** means the evidence is missing, ambiguous or inconsistent. Check the source and rerun the measurement. The loader also rejects orphaned revision keys. Neither a blank count nor a failed extraction establishes zero support.
+
+Daylight fraction never filters a scan. Counts describe the source. Independent comparison with all stored fields and the planned bindings is still required before publication.
 
 ### Times and queries
 
@@ -87,4 +105,4 @@ The [prepared timestep rule](../../refactor/GOES-refactor-framework.md#prepared-
 
 Legacy quality CSVs lack an observation key. They remain readable without assigning identities by row position. Rescan original files into a new directory to obtain keyed metrics. Keep the old directory for comparison.
 
-`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. A crash during a multi-file write can still leave a partial snapshot. Use disposable outputs until recovery and publication have been tested.
+`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. An empty snapshot cannot silently leave old observation or metric rows in place. A crash during a multi-file write can still leave a partial snapshot. Use disposable outputs until recovery and publication have been tested.

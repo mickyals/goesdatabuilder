@@ -153,26 +153,36 @@ For the 28 June 2024 daylight case, the source time is 18:05:06.934811 UTC. At r
 
 ### Prepared timesteps
 
-**Every timestep in the final prepared Zarr must contain all 16 matched CMI and DQF pairs.** The researcher accepted this constraint on 29 December 2026. It applies to selection for the prepared dataset. Native preservation retains source missingness, measurements and flags. Existing geographic subset requests keep their current meaning.
+**Every prepared timestep must contain all 16 matched CMI and DQF fields on the native full disk.** On 30 December the researcher clarified the 29 December decision. Keep C01–C06 even when an entire reflective band has no observed pairs. The full array, declared fill codes, masks and flags are part of the record. The other ten bands retain the positive support requirement. This decision leaves the geographic reader unchanged.
 
-Let s be the chosen source revision for timestep t. Let A be the exact set of included cells on the requested product grid and b a band in C01 through C16. At cell p, a pair requires a non-fill CMI and its own non-fill DQF from the declared vocabulary at the same address. Check the field definitions, masks, grid, time and revision first.
+Let s be a source revision and A its entire ordered native rectangle, including fill around the limb. Let B(s,b) mean that both fields exist and the CMI references its own DQF with the required grid, time, band and flag declarations. Counts must be measured on that same revision for every band. Unknown observations, duplicate evidence and missing fields require resolution before applying the numerical test.
 
 ```text
-P(s,b,A) = {p ∈ A | CMI(s,b,p) is observed and DQF(s,b,p) is present and declared}
+P(s,b,A) = {p ∈ A | CMI(s,b,p) is non-fill and DQF(s,b,p) is non-fill and declared}
 n(s,b,A) = |P(s,b,A)|
-eligible(s,A) ⇔ for every b ∈ {1,…,16}, n(s,b,A) ≥ 1
+eligible(s) ⇔ (∀ b ∈ {1,…,16}, B(s,b) and n(s,b,A) is known)
+              and (∀ b ∈ {7,…,16}, n(s,b,A) ≥ 1)
 ```
 
-The minimum is one jointly observed cell **per band**. Different bands can meet it at different cells. Applications requiring a common pixel across bands must explicitly intersect their supports, as in [PAIR-01](#a-test-that-distinguishes-two-execution-orders). A measured zero counts. Preserve a nonzero quality category with its meaning. No DQF 0 filter, coverage percentage or imputation is implied. Additional quality cuts require a scientific decision.
+A zero measurement counts. A measured count of zero is distinct from a missing count. Keep every declared DQF category with its meaning. Different bands can meet the support requirement at different addresses. A derived quantity such as [PAIR-01](#a-test-that-distinguishes-two-execution-orders) must still intersect the supports its calculation requires. Further quality filters or imputation require a scientific decision.
+
+**Daylight fraction** describes illumination independently of the measurements. For the catalogue implementation, E is the subset of centres whose viewing rays meet the source ellipsoid. Evaluate the geometric solar zenith angle Z at the decoded observation time t. Give each centre equal weight.
+
+```text
+daylight_fraction(s) = |{p ∈ E : cos Z(p,t) > 0}| / |E|
+cos Z = sin(latitude) sin(declination) + cos(latitude) cos(declination) cos(longitude − subsolar_longitude)
+```
+
+The terminator is the zero contour. Its orientation and the illuminated side change during the day and across seasons. This is a midpoint estimate without atmospheric refraction or per-line timing. It measures a pixel fraction, independent of cloud, brightness, validity and geographic surface area. Record the method and both counts. No daylight threshold controls admission. See the [measurement and independent check](runs/2026-12-30-full-disk.md#solar-geometry).
 
 | Check | Evidence required | Failure behaviour |
 |---|---|---|
-| Catalogue | Resolve one revision and exactly one result per band for the same grid, domain and rule. Separate field presence, missing counts and measured joint counts from reported source statistics. | Missing, ambiguous or stale evidence is unresolved. Recheck the verified original before admission. Keep the reason and affected band. |
-| Selection | Require all 16 positive counts on the requested support. Full-disk counts cannot certify a crop. A transformed product must use its own output grid and declared method. | A confirmed zero for any band excludes the entire timestep from this prepared selection. Retain the native evidence and catalogue entry. |
+| Catalogue | Resolve one revision, one keyed quality record and exactly one result per band for the same grid and full-disk rule. Separate measured counts from reported source statistics. | Missing, ambiguous or stale evidence is unresolved. Recheck the verified original before admission. Keep the reason and affected band. |
+| Selection | Retain all six reflective pairs, including recorded fill. Require positive joint counts for C07–C16. | A confirmed zero for an emissive band excludes the timestep from this prepared selection. Keep the native evidence and catalogue entry. |
 | Completion | Bind all 32 fields, observation time and bounds, grid, revision and required catalogue rows to one slot. Verify complete writes independently of the pixel values. | An interrupted or inconsistent slot stays incomplete. Repair it against the same plan. Never reclassify a failed write as scientific exclusion. |
 | Publication | Independently reopen the candidate, reconcile every selected revision and timestep with the catalogue and check all pairs on the output domain. | Any missing, extra, duplicated, shifted or unverified binding blocks publication. Keep the last accepted generation readable. |
 
-A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The exact CSV layout and recovery mechanism remain design choices.
+A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The [catalogue guide](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) describes the evidence columns. Recovery remains open.
 
 ## 7. Plan identity before writing
 
@@ -231,6 +241,8 @@ Apply [E15](../engineering.md#choosing-an-abstraction) to both the original code
 | `scan_file`, [`build_native`](../../goesdatabuilder/store/datasets/native.py) and [`plan_native`](../../goesdatabuilder/store/datasets/native_collection.py) hash bytes and check for source changes with slightly different file attributes. The two native paths also open, decode, validate and inspect. | Compare the three lifetimes and failure policies. Share the identical checks in a small function if it prevents drift. Preserve optional hashing for discovery, raw packing for native reads, caller-owned handles and revalidation after a time gap. Measure opens and bytes. |
 | [Band definitions](../../goesdatabuilder/data/goes/multicloudconstants.py) supply `ALL_BANDS`. Native `_FIELDS` expands the pairs. Catalogue statistics iterate 1 through 16. The [point reader](../../goesdatabuilder/data/goes/native.py) checks a named ancillary link. | Use one band inventory and one interpretation of a matched pair wherever the contracts agree. Keep raw CF validation and decoded point checks where each protects a different input. Test a missing or cross-linked DQF. |
 | [`process_single_observation`](../../goesdatabuilder/pipelines/goesmulticloudpipeline.py) appends time and fields directly. [`GOESZarrStore.append_observation`](../../goesdatabuilder/store/datasets/goesmulticloudzarr.py) separately allows optional DQF. [`ZarrStoreBuilder.write_array`](../../goesdatabuilder/store/zarrstore.py) already supports selected writes. | Trace callers of both append paths before consolidating. Reuse selected writes and the existing planned inverse for native slots. Keep one owner for completion. Preserve geographic compatibility and test BASE-03, LEGACY, RESUME and PUBLISH before retiring any route. |
+
+The [30 December run](runs/2026-12-30-full-disk.md) shares source inspection, revision checks, native grid identity and the band inventory. The geographic append paths remain separate.
 
 Keep the independent NetCDF comparison in the tests. Sharing the production selector or eligibility calculation with its reference would hide the exact class of error the comparison must detect.
 
@@ -304,6 +316,8 @@ The researcher accepted the architectural review on the version2 checkout at a00
 | Native centre versus interpolation | Check visibility and coverage before choosing the nearest centre on each native scan axis. Return the actual centre, address and original quality. Report an ambiguous tie until a tie-break policy is chosen. | POINT, SERIES, DOMAIN |
 | Positional appends and fill-based restart | Use planned locations, verified completion independent of science values and a separate publication decision. Protect previous generations and require zero rewrites on completed-source replay. | GROUP, RESUME, PUBLISH |
 | Replacing historical derived quality | Characterise existing behaviour. Require a versioned, researcher-approved contributor policy before changing geographic outputs. Preserve contributors and method for summaries and differences. | GRID-01, DQF-01, DQF-02, EQUIV-01, PAIR-01, STAT-01 |
+
+**30 December clarification.** All 32 fields remain mandatory. Zero joint support in C01–C06 is allowed even for a completely dark recording. Daylight fraction is descriptive. The [full-disk definition](#prepared-timesteps) above specifies the implemented convention.
 
 Open decisions include precedence among competing hourly observations, treatment of anomalous time in chronological products, exact tie breaking, partial-field reuse on restart, derived quality rules and production cutover. The single-source pilot and the GROUP plan leave these questions open.
 
