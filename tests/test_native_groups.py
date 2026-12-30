@@ -6,12 +6,19 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import netCDF4
 import numpy as np
 import xarray as xr
 
-from goesdatabuilder import GOESMultiCloudObservation, build_native, plan_native, read_native_point
+from goesdatabuilder import (
+    GOESMultiCloudObservation,
+    build_native,
+    build_native_collection,
+    plan_native,
+    read_native_point,
+)
 from goesdatabuilder.data.goes.native import _validate_source
 from goesdatabuilder.store.datasets.native_collection import _compatibility
 from tests.reference import EVIDENCE, records, verified_inventory
@@ -79,6 +86,50 @@ class NativeGroups(unittest.TestCase):
         for row in sorted(self.sources.values(), key=lambda r: r["observation_utc"]):
             expected.setdefault(audit[row["case_id"]], []).append(row["file_sha256"])
         self.assertCountEqual(plan["groups"].values(), expected.values())
+
+    @unittest.skipUnless(os.name == "posix", "Local collection writes require POSIX")
+    def test_resume_preflight(self):
+        import fcntl
+
+        from goesdatabuilder.store.datasets import native_collection
+
+        source = self.inventory["G16-20240628-18"]
+        inventory = {"daylight": source, "gap": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "candidate"
+            unrelated = Path(tmp) / "existing"
+            unrelated.mkdir()
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                build_native_collection(inventory, unrelated)
+            self.assertEqual(list(unrelated.iterdir()), [])
+            with patch.object(native_collection, "_write_slot", side_effect=InterruptedError("after layout")):
+                with self.assertRaisesRegex(InterruptedError, "after layout"):
+                    build_native_collection(inventory, dest)
+            self.assertEqual(list((dest / "complete").iterdir()), [])
+            manifest = (dest / "manifest.json").read_bytes()
+            plan = json.loads(manifest)["plan"]
+            group = dest / "groups" / (next(iter(plan["groups"])) + ".zarr")
+            self.assertIsNone(plan["inventory"]["gap"])
+            with patch.object(native_collection, "_write_slot", side_effect=AssertionError("started writing")):
+                # One changed source with the same embedded ID and filename.
+                copy = Path(tmp) / source.name
+                shutil.copyfile(source, copy)
+                with netCDF4.Dataset(copy, "r+") as ds:
+                    ds["percent_uncorrectable_GRB_errors"][...] = np.float32(0.25)
+                with self.assertRaisesRegex(ValueError, "frozen plan"):
+                    build_native_collection(dict(inventory, daylight=copy), dest)
+                lock = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaises(BlockingIOError):
+                        build_native_collection(inventory, dest)
+                finally:
+                    os.close(lock)
+                (group / "time" / "zarr.json").write_bytes(b"corrupt metadata")
+                with self.assertRaisesRegex(ValueError, "layout"):
+                    build_native_collection(inventory, dest)
+            self.assertEqual((dest / "manifest.json").read_bytes(), manifest)
+            self.assertEqual(list((dest / "complete").iterdir()), [])
 
     def test_changed_evidence(self):
         source = self.inventory["G16-20240628-18"]

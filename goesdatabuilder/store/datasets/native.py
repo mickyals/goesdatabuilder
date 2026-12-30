@@ -23,7 +23,7 @@ def _rename_time(attrs: dict) -> dict:
     return result
 
 
-def _write_metadata(raw: xr.Dataset, decoded: xr.Dataset, path: Path, digest: str, issues: list[str]) -> None:
+def _metadata(raw: xr.Dataset, decoded: xr.Dataset) -> xr.Dataset:
     # xarray handles the CF encoding of scalar and floating-point fill values.
     variables = {}
     for name, var in raw.variables.items():
@@ -40,38 +40,53 @@ def _write_metadata(raw: xr.Dataset, decoded: xr.Dataset, path: Path, digest: st
         var = var.copy(deep=False)
         var.attrs = _rename_time(var.attrs)
         variables["time" if name == "t" else name] = var
-    attrs = dict(raw.attrs, source_sha256=digest, inspection_issues=issues)
-    metadata = xr.Dataset(variables, attrs=attrs).drop_encoding()
+    metadata = xr.Dataset(variables).drop_encoding()
     for var in metadata.variables.values():
         if "_FillValue" not in var.attrs:
             var.encoding["_FillValue"] = None
-    metadata.to_zarr(path, mode="w-", zarr_format=3, consolidated=False)
+    return metadata
 
 
-def _write_fields(raw: xr.Dataset, path: Path) -> None:
-    # One slot, one row of spatial chunks at a time. Never pass the signed
-    # science values through the geographic store's scale/offset codecs.
-    with ZarrStoreBuilder.from_existing(path, store={"type": "local"}) as store:
-        for name in NATIVE_FIELDS:
-            field = raw[name]
-            attrs = {
-                k: v.tolist() if isinstance(v, np.ndarray | np.generic) else v
-                for k, v in _rename_time(field.attrs).items()
-            }
-            ny, nx = field.shape
-            block = min(452, ny)
-            store.create_array(
-                name,
-                (1, ny, nx),
-                field.dtype,
-                attrs=attrs,
-                dimension_names=["time", "y", "x"],
-                chunks=(1, block, min(452, nx)),
-                fill_value=0,
-            )
-            for start in range(0, ny, block):
-                rows = slice(start, min(ny, start + block))
-                store.write_array(name, field.isel(y=rows).values, selection=(0, rows, slice(None)))
+def _create_fields(store: ZarrStoreBuilder, fields: dict, count: int) -> None:
+    """Use the same signed schema for the one-scan and preallocated writers."""
+    for name in NATIVE_FIELDS:
+        shape, dtype, attrs = fields[name]
+        ny, nx = shape
+        store.create_array(
+            name,
+            (count, ny, nx),
+            dtype,
+            attrs={
+                k: v.tolist() if isinstance(v, np.ndarray | np.generic) else v for k, v in _rename_time(attrs).items()
+            },
+            dimension_names=["time", "y", "x"],
+            chunks=(1, min(452, ny), min(452, nx)),
+            shards=None,
+            fill_value=0,
+        )
+
+
+def _field_definitions(raw: xr.Dataset) -> dict:
+    return {name: (raw[name].shape, raw[name].dtype, raw[name].attrs.copy()) for name in NATIVE_FIELDS}
+
+
+def _write_field(store: ZarrStoreBuilder, field: xr.DataArray, slot: int) -> None:
+    """Write an entire native field to one fixed slot without geographic codecs."""
+    for start in range(0, field.sizes["y"], 452):
+        rows = slice(start, start + 452)
+        store.write_array(field.name, field.isel(y=rows).values, selection=(slot, rows, slice(None)))
+
+
+def _check_destination(dest: Path) -> None:
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(dest)
+    if any(
+        (parent / marker).exists()
+        for parent in dest.resolve().parents
+        for marker in ("zarr.json", ".zgroup", ".zarray")
+    ):
+        raise ValueError("Choose a destination outside existing Zarr stores")
+    dest.parent.mkdir(parents=True, exist_ok=True)
 
 
 def build_native(
@@ -90,15 +105,7 @@ def build_native(
         raise ValueError("Expected local source and destination paths")
     source = Path(source)
     dest = Path(destination)
-    if dest.exists() or dest.is_symlink():
-        raise FileExistsError(dest)
-    if any(
-        (parent / marker).exists()
-        for parent in dest.resolve().parents
-        for marker in ("zarr.json", ".zgroup", ".zarray")
-    ):
-        raise ValueError("Choose a destination outside existing Zarr stores")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    _check_destination(dest)
     with TemporaryDirectory(dir=dest.parent, prefix=".native-") as tmp:
         staged = Path(tmp) / "scan"
         with source_revision(source) as (digest, _):
@@ -108,8 +115,13 @@ def build_native(
                 if expected_observation_id is not None and raw.attrs.get("id") != expected_observation_id:
                     raise ValueError("Source observation ID mismatch")
                 decoded, inspection = GOESMetadataCatalog().inspect_native(raw, source_sha256=digest)
-                _write_metadata(raw, decoded, staged, digest, inspection["issues"])
-                _write_fields(raw, staged)
+                metadata = _metadata(raw, decoded)
+                metadata.attrs = dict(raw.attrs, source_sha256=digest, inspection_issues=inspection["issues"])
+                metadata.to_zarr(staged, mode="w-", zarr_format=3, consolidated=False)
+                with ZarrStoreBuilder.from_existing(staged, store={"type": "local"}) as store:
+                    _create_fields(store, _field_definitions(raw), 1)
+                    for name in NATIVE_FIELDS:
+                        _write_field(store, raw[name], 0)
         if dest.exists() or dest.is_symlink():
             raise FileExistsError(dest)
         staged.rename(dest)

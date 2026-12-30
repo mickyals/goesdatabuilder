@@ -8,6 +8,7 @@ Start with the [current handoff](PLAN.md#current-handoff). The mathematical fram
 |---|---|
 | Who owns scope and scientific choices? | [Root agent instructions](../../AGENTS.md) |
 | How should a claim be tested? | [Research commandments](../research-commandments.md) and [engineering principles](../engineering.md) |
+| What should a researcher get from many separate files? | [Time-indexed collections, native selection and optional transformations](GOES-refactor-framework.md#collection-through-time) |
 | What behaviour should survive a refactor? | [Mathematical framework and repository review](GOES-refactor-framework.md) |
 | How should a new chat begin? | [Current handoff and next checks](PLAN.md#current-handoff) |
 | Which existing classes or functions should we reconsider first? | [Parsimony in the current checkout](GOES-refactor-framework.md#parsimony-in-the-current-checkout) |
@@ -15,7 +16,7 @@ Start with the [current handoff](PLAN.md#current-handoff). The mathematical fram
 | Which real inputs and reference measurements apply? | [Test protocol](REAL-DATA.md), [six original sources](goes16-point-checks.csv) and linked evidence |
 | What would falsify each proposed behaviour? | [Acceptance cases](acceptance.csv). Make a run copy to record results. |
 
-## One input contract for both products
+## What the collection and its derived results must preserve
 
 | Information | Intended location | Scope and checks |
 |---|---|---|

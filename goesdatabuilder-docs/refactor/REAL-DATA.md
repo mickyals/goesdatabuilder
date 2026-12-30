@@ -64,9 +64,36 @@ DQF-01 takes the daylight C01 triplet `mixed_1, mixed_2, mixed_3` from the contr
 
 PAIR-01 uses row 681, columns 4501 and 4502 in the daylight file. Keep the code 3 on the missing C15 measurement. The mean of paired C13 minus C15 values is 5.652893 K. The difference of independent available-band means is 4.454544 K. Check contributors and flags first, then the unrounded calculation from the control records. The six-decimal values are for display.
 
+## Observation time and sampling
+
+**Read-only review, 30 December 2026.** With the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings) and the [RESUME revision](runs/2026-12-30-resume.md#revision-and-inputs), the six verified originals reproduced the [group assignments](runs/2026-12-29-group.md#sources-and-bindings) in reverse discovery order. G16-20240628-18 has coverage start 18:00:20.9 UTC and decoded observation time 18:05:06.934811008 UTC. The following interval distinguishes the two queries.
+
+```bash
+"$PY" -B - <<'PY'
+from datetime import datetime, timezone
+from goesdatabuilder import GOESMetadataCatalog, plan_native
+from tests.reference import verified_inventory
+
+sources = {r["case_id"]: p for p, r in verified_inventory().items()}
+plan = plan_native(dict(reversed(sources.items())))
+catalog = GOESMetadataCatalog().scan_files(sources.values())
+start, end = [datetime(2024, 6, 28, 18, m, tzinfo=timezone.utc) for m in (4, 6)]
+assert catalog.get_files_for_period(start, end) == []
+obs = catalog.observations
+ids = obs.loc[obs.time.between(start, end), "observation_id"].tolist()
+slot = plan["slots"][plan["inventory"]["G16-20240628-18"]]
+assert ids == [slot["observation_id"]] == ["3c31e389-8609-4cab-812a-97ddd1dd24d1"]
+assert slot["slot"] == 1
+PY
+```
+
+The [catalogue query](../data/goes/multicloudcatalog.md#times-and-queries) uses coverage start by design. Opening the four compatible original files in plan order with `GOESMultiCloudObservation` and selecting `ds.sel(time=slice("2024-06-28", "2024-06-28"))` returned C13 shape `(3, 5424, 5424)` at approximately 04:05, 18:05 and 19:05 UTC. This checks the time coordinate and shape on NetCDF. Adjacent slots have irregular spacing. These sparse references say nothing about missing hours in the archive.
+
+Repeat both queries on the unmodified prepared Zarr group. Expect the same three revisions for the day and only G16-20240628-18 for 18:04–18:06 UTC by observation time. This comparison is pending. SERIES and READS remain open.
+
 ## Prepared timestep checks
 
-**PREPARED remains unrun end to end.** The [catalogue run](runs/2026-12-30-full-disk.md) checks full-disk source inspection and selection. A disposable prepared Zarr generation still needs to be written, interrupted, recovered and independently reopened. Use the six originals and the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings).
+**PREPARED remains unrun end to end.** The [catalogue run](runs/2026-12-30-full-disk.md) checks source inspection and selection. [RESUME](runs/2026-12-30-resume.md) checks an unfiltered native build. All six originals are eligible, so writing every input would produce the same membership. A selected generation still needs to be written, interrupted, recovered and independently reopened. Use the six originals and the [GROUP environment](runs/2026-12-29-group.md#commands-and-settings).
 
 Measure each of the 16 pairs over every native row and column. Count co-located non-fill CMI and non-fill declared DQF, including a measured CMI zero and declared nonzero flags. Inspect all 32 fields and preserve the original arrays. C01–C06 remain eligible even if a whole reflective band has zero pairs. Require positive counts on each of C07–C16. Unknown counts need inspection. Measure daylight separately using only Earth-facing centres, as specified in the [full-disk rule](GOES-refactor-framework.md#prepared-timesteps).
 
@@ -109,8 +136,27 @@ For software acceptance, hold the requested grid, mask, source revisions and qua
 
 1. Compare the [independent full-disk counts](runs/2026-12-30-full-disk-counts.csv), source keys and selection reasons before export and after CSV reload. Check the [2017 zero with DQF 2](#1-native-codes-and-navigation). Reproduce the [illumination controls](runs/2026-12-30-illumination.csv) using independent navigation and solar position.
 2. In separate disposable copies remove a band row, duplicate another, change a grid or rule and cross-link a DQF. These inputs cannot establish eligibility. Inject all-fill reflective pairs with the fields still present and verify retention. Confirm that a measured zero for C07 excludes a revision. Separate these controlled trials from the original observations.
-3. Interrupt a write after CMI and before its DQF, then repeat after catalogue persistence. Check [RESUME and PUBLISH](acceptance.csv) against a clean run. A partially written timestep with one observed cell must still fail completion. A faithfully copied all-fill field may be complete in native storage.
-4. Reopen the prepared candidate in a fresh process. Independently compare the catalogue and planned selection with all 32 arrays at every included time. Verify revision, grid, time bounds, masks, flag meanings, paired counts and complete block contents against the specified product. Require the previous generation to remain readable on failure.
+3. Interrupt a write after CMI and before its DQF, then repeat after catalogue persistence. Recover with reversed input order and compare with a clean run. A partially written timestep with one observed cell must still fail completion. A faithfully copied all-fill field may be complete in native storage.
+4. Reopen the prepared candidate in a fresh process. Establish the expected selection independently from the original signed arrays and declared flags, including for excluded revisions. Check the exact set of revisions, their order within each group and the inverse of each slot assignment. Compare time, bounds, grid, all 32 fields, masks, flag meanings, paired counts and completion evidence. Check the two pixel controls above. [PUBLISH](acceptance.csv) separately requires the previous generation to remain readable on failure.
+
+### Proposed distinguishing trial for PREPARED
+
+If [selection before allocation](PLAN.md#next-bounded-implementation) is agreed, run this controlled trial separately from the six unchanged originals. In a disposable copy of G16-20240628-18, set only CMI_C07 to its declared signed fill code throughout. Substitute that copy for the original in the test inventory. Record its new digest, measure the arrays and reload the CSVs. Keep the original evidence intact.
+
+- Require the copied revision to be excluded for C07 with its evidence retained. Expect five selected revisions. The four-member group becomes three, in order G16-20240628-04, G16-20240628-19 and G16-20250404-18. Verify that the 19 UTC scan now occupies slot 1 with its own data, time and source ID. Open the group directly to catch a leftover preallocated timestamp.
+- In a separate trial, retain a complete recording with C01–C06 set to fill as in the [catalogue test](../../tests/test_full_disk.py). Check the stored arrays and completion, even where no pairs were observed.
+- Changing only a CSV to report zero C07 support on an unchanged eligible original tests inconsistent evidence. Independent comparison must catch the false exclusion. A missing count is unresolved. Neither fault is evidence of a naturally unobserved band.
+
+## Whole-timestep recovery
+
+Run the [RESUME commands](runs/2026-12-30-resume.md#commands) with the six verified originals in disposable local directories. Preserve the same frozen group and slot inventory in all trials. The interrupted source is G16-20240628-18 at slot 1 in the four-member group.
+
+1. Establish a clean native comparison. Reopen it independently and compare every source code, mask, decoded value, flag vocabulary, source binding, time, axis, scan-specific attribute and keyed catalogue record. Use exact packed equality and a one-source-ULP bound for CMI.
+2. In separate builds exit the writer process immediately after CMI_C01 and after catalogue persistence. Require the first three completions to survive and the interrupted source to have none. Inject damage into one already-written chunk of that pending slot.
+3. Start a fresh interpreter with reversed inputs. Require the interrupted 32 fields and the remaining two slots to be written. Preserve the first three slots. Replay again with field writes forbidden.
+4. Compare every relative file key and digest with the audited clean result. Reject changed revisions before writing. Check the previous native single-source and geographic regressions separately.
+
+A matching native build establishes recovery only. PREPARED requires a separately selected prepared output. PUBLISH requires a reader-visible transition with a previous generation protected.
 
 ## Legacy CSV observations
 

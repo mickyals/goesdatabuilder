@@ -96,6 +96,28 @@ def _time_issues(attrs: dict) -> list[str]:
     return issues
 
 
+def _disk_metadata(record: dict, decoded: xr.Dataset, grid: str) -> None:
+    """Attach geometry and rule once, independently of the paired array traversal."""
+    source_sha256 = record["global_attrs"]["source_sha256"]
+    if not source_sha256 or not re.fullmatch("[0-9a-f]{64}", source_sha256):
+        raise ValueError("Full-disk evidence requires a source SHA-256")
+    attrs = record["global_attrs"]
+    attrs.update(
+        grid_id=grid, grid_height=decoded.sizes["y"], grid_width=decoded.sizes["x"], support_rule=_SUPPORT_RULE
+    )
+    attrs.update(
+        daylight_method="usno-geometric-midpoint-v1",
+        earth_pixel_count=None,
+        daylight_pixel_count=None,
+        daylight_fraction=None,
+    )
+    if not _time_issues(attrs):
+        earth, lit = daylight_counts(decoded)
+        attrs.update(earth_pixel_count=earth, daylight_pixel_count=lit, daylight_fraction=lit / earth)
+    for stats in record["band_statistics"]:
+        stats.update(grid_id=grid, support_rule=_SUPPORT_RULE)
+
+
 def _full_disk_decision(slot: dict, observations: list, bands: list, quality: list) -> tuple[str, str]:
     """Check one planned revision. Unresolved evidence takes precedence over exclusion."""
     if len(observations) != 1 or len(quality) != 1:
@@ -261,25 +283,9 @@ class GOESMetadataCatalog(ConfigMixin):
         _validate_source(raw, decoded)
         record = self._extract_record(decoded, source_sha256)
         if measure_full_disk:
-            if not source_sha256 or not re.fullmatch("[0-9a-f]{64}", source_sha256):
-                raise ValueError("Full-disk evidence requires a source SHA-256")
-            attrs = record["global_attrs"]
-            grid = grid_id(raw, decoded)
-            attrs.update(
-                grid_id=grid, grid_height=raw.sizes["y"], grid_width=raw.sizes["x"], support_rule=_SUPPORT_RULE
-            )
-            attrs.update(
-                daylight_method="usno-geometric-midpoint-v1",
-                earth_pixel_count=None,
-                daylight_pixel_count=None,
-                daylight_fraction=None,
-            )
-            if not _time_issues(attrs):
-                earth, lit = daylight_counts(decoded)
-                attrs.update(earth_pixel_count=earth, daylight_pixel_count=lit, daylight_fraction=lit / earth)
+            _disk_metadata(record, decoded, grid_id(raw, decoded))
             for stats in record["band_statistics"]:
                 band = stats["band"]
-                stats.update(grid_id=grid, support_rule=_SUPPORT_RULE)
                 stats.update(_band_support(raw[f"CMI_C{band:02d}"], raw[f"DQF_C{band:02d}"]))
         return decoded, record
 
@@ -356,6 +362,13 @@ class GOESMetadataCatalog(ConfigMixin):
                     {"valid": len(observations), "errors": len(self._validation_errors) + len(self._pending_errors)}
                 )
 
+        self._add_rows(observations, band_stats_list, data_quality_list)
+        self._flush_errors()
+        logger.info(f"Scan complete: {len(observations)} valid files, {len(self._validation_errors)} errors")
+
+        return self
+
+    def _add_rows(self, observations: list, band_stats_list: list, data_quality_list: list) -> None:
         # Single concat at end for each dataframe
         if observations:
             new_obs_df = pd.DataFrame(observations)
@@ -368,11 +381,6 @@ class GOESMetadataCatalog(ConfigMixin):
             self._observations = pd.concat([self._observations, new_obs_df], ignore_index=True)
             self._band_statistics = pd.concat([self._band_statistics, new_stats_df], ignore_index=True)
             self._data_quality = pd.concat([self._data_quality, new_dq_df], ignore_index=True)
-
-        self._flush_errors()
-        logger.info(f"Scan complete: {len(observations)} valid files, {len(self._validation_errors)} errors")
-
-        return self
 
     def scan_directory(
         self,

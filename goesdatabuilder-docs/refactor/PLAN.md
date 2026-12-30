@@ -1,25 +1,44 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M02 full-disk catalogue measurements and selection**
+**30 December 2026 · Collection design review after M02 RESUME**
 
 ## Current handoff
 
-The full-disk catalogue now measures all 16 CMI/DQF pairs and estimates daylight. The [run record](runs/2026-12-30-full-disk.md) identifies the uncommitted changes on `refactor/native-goes-zarr` from `7f0f1191936c5a849a894d3777cf30b426643663`. See the [example](../../README.md#measure-full-disk-support-and-daylight), [decision rule](GOES-refactor-framework.md#prepared-timesteps) and [current run ledger](runs/2026-12-30-full-disk.csv). No staging, dependency changes or production publication took place. Earlier run snapshots are unchanged.
+**Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
 
-**The researcher's 30 December clarification supersedes the earlier all-band positive-count rule.** Work on full ABI-L2-MCMIPF images. Require the 32 matched fields and measured counts for every band. Retain C01–C06 even with zero recorded pairs. Require at least one jointly observed pair for each of C07–C16. Daylight fraction uses the source observation time and Earth-viewing centres. It never gates a scan. The Toronto address and row 681 controls test navigation and missingness only.
+**Revision.** The RESUME commit on `refactor/native-goes-zarr` follows the full-disk catalogue milestone `6e5d890fac6fa67f10bf49ba6499d401a7d2a902`. It includes the [audit](../../tests/verify_collection.py), [restart trials](../../tests/verify_resume.py), run records and collection design review. The [run digest](runs/2026-12-30-resume.md#revision-and-inputs) identifies the code tested before commit. The next implementation remains a proposal for discussion.
 
-| Check | Result and limit |
+Use [build_native_collection](../../README.md#resume-a-native-collection) for a bounded, unpublished local candidate. Consult the [run evidence](runs/2026-12-30-resume.md), [cumulative ledger](runs/2026-12-30-resume.csv) and [acceptance protocol](REAL-DATA.md#whole-timestep-recovery). All six [pinned revisions](goes16-point-checks.csv) retain their original GROUP locations.
+
+**Recovery unit.** An interrupted timestep is rebuilt in full. A verified complete timestep is read for verification and skipped for writes. The preallocated time axis is never evidence of completion. A changed source or inconsistent prior commitment stops the build. The [full-disk rule](GOES-refactor-framework.md#prepared-timesteps) remains separate. Keep recorded C01–C06 even with zero support. Daylight fraction never filters observations.
+
+Both process interruptions targeted G16-20240628-18 in slot 1 of the four-scan group. One stopped after CMI_C01 and the other after catalogue persistence. Each fresh-process restart reversed discovery order, retained three earlier completions and wrote exactly 96 fields. Both completed replays wrote zero fields.
+
+**RESUME passed** with exact matches across all 28,550 files in each recovered directory. The independent audit verified all 5,648,596,992 signed codes against the six originals. All 28 tests passed. Damage to either a completed catalogue or a completed science chunk blocked pending writes. The [ledger](runs/2026-12-30-resume.csv) now has 12 passes and 14 open cases. The candidates remain unpublished.
+
+### Review findings
+
+The seven offline evidence checksums and [RESUME code and test digest](runs/2026-12-30-resume.md#revision-and-inputs) matched. Rechecking the six cached originals and planning in reverse order reproduced groups of 1, 1 and 4 scans. The review exercised the [time control](REAL-DATA.md#observation-time-and-sampling). The test results above come from the earlier run. No acceptance status changed.
+
+| Current path | What the next check must distinguish |
 |---|---|
-| Full-disk evidence | The [six verified revisions](goes16-point-checks.csv) were eligible before and after CSV reload. All [96 band counts](runs/2026-12-30-full-disk-counts.csv) matched direct NetCDF4. All [six daylight comparisons](runs/2026-12-30-illumination.csv) matched the Earth counts exactly. The largest absolute difference in fraction was below 0.000018. |
-| Controlled changes | On a private copy, setting C01–C06 entirely to fill preserved eligibility under the changed revision. A separate CSV trial with zero joint support on C07 was excluded. Missing evidence remained unresolved. None of the six originals had a whole unsupported band. The [legacy catalogue examples](REAL-DATA.md#legacy-csv-observations) still need original-file verification. |
-| Source ownership | Catalogue, planner and native writer now share revision checks and native inspection. The [read audit](runs/2026-12-30-full-disk.md#read-audit) found a single pass through each science field during measurement and none during ordinary catalogue inspection or planning. The GROUP plan digest is unchanged. A point read on the second concatenated scan now uses that scan's ID and filename. The run records the earlier identity and time-diagnostic failures. |
-| Regression suite | The [final run](runs/2026-12-30-full-disk.md#verification) passed all 27 tests without skips. The fresh-process single-scan check again matched all 941,432,832 signed codes. |
-| Remaining acceptance | 11 prior passes and 15 open cases. PREPARED remains unrun end to end. The selection report cannot prove a stored timestep complete. RESUME and PUBLISH remain open. |
+| [`build_native_collection`](../../goesdatabuilder/store/datasets/native_collection.py) writes every planned revision. [`full_disk_selection`](../../goesdatabuilder/data/goes/multicloudcatalog.py) reports decisions independently. [The recovery audit](../../tests/verify_collection.py) expects all six. | All six originals are eligible. A writer ignoring selection would also return six. Force an exclusion in a separate controlled trial and check the surviving times and addresses. PREPARED. |
+| The writer preallocates the time axis and persists catalogue rows before a completion record. | Both an interrupted slot and a complete dark recording can appear to have no usable values. Only verified slots may reach readers. RESUME and PUBLISH. |
+| [The catalogue period query](../data/goes/multicloudcatalog.md#times-and-queries) selects by coverage start. The native plan uses observation time. | A query from 18:04 to 18:06 UTC includes G16-20240628-18 by observation time only. Keep these conventions explicit. SERIES. |
 
 ### Next bounded implementation
 
-1. **RESUME** is the first unfinished storage behaviour. Use the six verified originals and disposable destinations. The recommendation is to rebuild only an interrupted slot in full and never rewrite a verified complete slot. Confirm the recovery unit before adopting it. Require the same source digest, group, slot, time, bounds, 32 fields, definitions and catalogue binding. Reopen in a new process after interruption between fields and again after catalogue persistence. Reverse discovery order and compare against a clean generation.
-2. **PREPARED and PUBLISH** require independent comparison of every selected field and its flags, masks, counts and addresses. A complete all-fill reflective field and an interrupted write must remain distinguishable. Keep the previous generation readable on failure. Defer production release, hourly precedence and chunk or sharding decisions to their own checks.
+**Proposed M02 PREPARED only.** Demonstrate a disposable, recoverable local Zarr dataset whose time axes contain exactly the admitted revisions. Keep it unpublished. Follow the [acceptance protocol](REAL-DATA.md#prepared-timestep-checks) and retain RESUME as a regression.
+
+**Decision for the researcher.** I recommend selecting before allocation so a plain `xr.open_zarr` on each prepared group exposes only eligible scans. Keep the originals, full inventory and decision reasons. Build that generation directly with the existing writer. This avoids maintaining two Zarr copies, at the cost of measuring support before writing when trusted evidence is unavailable. An index over all preserved slots would save that initial pass but require a selection-aware reader. Opening such a group directly would also expose excluded times.
+
+1. Freeze the full inventory. Reload the measured, revision-keyed catalogue, call the existing selector and keep one decision with its reason per revision. Keep explicit gaps and duplicate labels in the inventory. Proposed behaviour for unresolved evidence is to stop this candidate and report it for inspection.
+2. Assign group slots from the selected revisions in observation-time order. Bind the selection and its evidence to the build across restarts. Reuse the existing planner, field writes, in-write counts and whole-slot recovery. Check the input decisions against the written catalogue. A changed selection or source must not silently resume an old build.
+3. Extend the independent audit to reconcile the reopened candidate with the full decision record and originals. Compare the exact selected set, inverse bindings, ordered times and bounds, 32 fields, masks, quality, counts and completion. Repeat the xarray time queries, the [controlled exclusion](REAL-DATA.md#proposed-distinguishing-trial-for-prepared) and both interruption points. Record results in a new run and ledger.
+
+**Then M02 PUBLISH.** Test the reader transition separately with two disposable generations. An interrupted or failed candidate must leave the previous generation readable. A successful switch must expose one verified generation consistently, including catalogue and selection. Production release and remote coordination remain open.
+
+**Then M03.** Start with an xarray time interval spanning compatible full disks, then a point series across grids and a geographic box with a membership mask. Check time gaps, changing definitions and bytes read. No resampling is needed for those requests. Before archive-scale work, review incremental extension of the frozen inventory and measure both time-window reads and ingestion costs. Hourly precedence, chunking, sharding and interpolation policy remain undecided.
 
 ### Start here
 
@@ -33,6 +52,27 @@ git log -3 --oneline
 ```
 
 Read [AGENTS.md](../../AGENTS.md), the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework and accepted decisions](GOES-refactor-framework.md#accepted-decisions--29-december-2026), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [GROUP commands](runs/2026-12-29-group.md#commands-and-settings) for the Python 3.14.2 environment, `M02_CACHE`, `M01_SOURCE` and tests. Full scenes, local catalogues and disposable stores live outside Git. A missing required original blocks the affected claim.
+
+Earlier handoffs and prompts below document past decisions. For current work use the scope above and the researcher's live request.
+
+## Previous handoff · Full-disk catalogue selection
+
+The full-disk catalogue now measures all 16 CMI/DQF pairs and estimates daylight. The [run record](runs/2026-12-30-full-disk.md) identifies the uncommitted changes on `refactor/native-goes-zarr` from `7f0f1191936c5a849a894d3777cf30b426643663`. See the [example](../../README.md#measure-full-disk-support-and-daylight), [decision rule](GOES-refactor-framework.md#prepared-timesteps) and [current run ledger](runs/2026-12-30-full-disk.csv). No staging, dependency changes or production publication took place. Earlier run snapshots are unchanged.
+
+**The researcher's 30 December clarification supersedes the earlier all-band positive-count rule.** Work on full ABI-L2-MCMIPF images. Require the 32 matched fields and measured counts for every band. Retain C01–C06 even with zero recorded pairs. Require at least one jointly observed pair for each of C07–C16. Daylight fraction uses the source observation time and Earth-viewing centres. It never gates a scan. The Toronto address and row 681 controls test navigation and missingness only.
+
+| Check | Result and limit |
+|---|---|
+| Full-disk evidence | The [six verified revisions](goes16-point-checks.csv) were eligible before and after CSV reload. All [96 band counts](runs/2026-12-30-full-disk-counts.csv) matched direct NetCDF4. All [six daylight comparisons](runs/2026-12-30-illumination.csv) matched the Earth counts exactly. The largest absolute difference in fraction was below 0.000018. |
+| Controlled changes | On a private copy, setting C01–C06 entirely to fill preserved eligibility under the changed revision. A separate CSV trial with zero joint support on C07 was excluded. Missing evidence remained unresolved. None of the six originals had a whole unsupported band. The [legacy catalogue examples](REAL-DATA.md#legacy-csv-observations) still need original-file verification. |
+| Source ownership | Catalogue, planner and native writer now share revision checks and native inspection. The [read audit](runs/2026-12-30-full-disk.md#read-audit) found a single pass through each science field during measurement and none during ordinary catalogue inspection or planning. The GROUP plan digest is unchanged. A point read on the second concatenated scan now uses that scan's ID and filename. The run records the earlier identity and time-diagnostic failures. |
+| Regression suite | The [final run](runs/2026-12-30-full-disk.md#verification) passed all 27 tests without skips. The fresh-process single-scan check again matched all 941,432,832 signed codes. |
+| Remaining acceptance | 11 prior passes and 15 open cases. PREPARED remains unrun end to end. The selection report cannot prove a stored timestep complete. RESUME and PUBLISH remain open. |
+
+### Next step proposed after catalogue selection
+
+1. **RESUME** is the first unfinished storage behaviour. Use the six verified originals and disposable destinations. The recommendation is to rebuild only an interrupted slot in full and never rewrite a verified complete slot. Confirm the recovery unit before adopting it. Require the same source digest, group, slot, time, bounds, 32 fields, definitions and catalogue binding. Reopen in a new process after interruption between fields and again after catalogue persistence. Reverse discovery order and compare against a clean generation.
+2. **PREPARED and PUBLISH** require independent comparison of every selected field and its flags, masks, counts and addresses. A complete all-fill reflective field and an interrupted write must remain distinguishable. Keep the previous generation readable on failure. Defer production release, hourly precedence and chunk or sharding decisions to their own checks.
 
 ## Previous handoff · M02 GROUP
 
@@ -131,7 +171,7 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 | Baseline | Check project instructions, actual callers and supported environment. Observe a real legacy read. Interrupt a disposable write. | BASE-01 to BASE-03 record real input, config, behaviour, lengths and any mismatch. A reproducible defect is a finding to preserve. |
 | M01 · One scan | Use the daylight file. Preserve 16 CMI and 16 DQF fields in native layout. Exercise a point reader independently. | READ, STORE, MEANING, COORDINATES, POINT and LEGACY. Reopen in a new process. A valid reading and a wrong address carrying the same DQF must be distinguished. |
 | M02 · Six scans | Plan compatible groups and slots. Check prepared eligibility and tie publication to committed data and catalogue records. | CATALOG, GROUP, PREPARED, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
-| M03 · Queries | Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check named values, actual centres, inclusion masks and transferred bytes. |
+| M03 · Queries | Select time intervals within compatible groups. Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check time, identity, values, centres, inclusion masks and transferred bytes. |
 | M04 · Throughput | Freeze an additional real interval from the same catalogue and use authorised scratch destinations. | RATE and DRIFT. Matched 24-hour pilot and 168-hour measurement, including day and night. The six references cannot stand in for a time series. |
 | Derived work | Characterise quality and geometry early. Require a policy decision before changing published results. Test both input formats once M01 exists. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
 

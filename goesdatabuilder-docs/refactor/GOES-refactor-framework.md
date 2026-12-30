@@ -1,18 +1,18 @@
 # GOESDataBuilder · A framework for the refactor
 
-**29 December 2026 · Design proposal and repository review · GOES-16 ABI-L2-MCMIPF**
+**29–30 December 2026 · Design and repository review · GOES-16 ABI-L2-MCMIPF**
 
-## 1. One observation, two products
+## 1. From separate scans to a dataset through time
 
-**A scientist should be able to change the storage format, ask for the same pixel and recover the same measurement.** A scientist asking for a regular latitude–longitude image is asking the library to compute another product. Those promises need different tests.
+**The goal is to turn many discrete GOES files into a time-indexed dataset for analysis and machine learning.** Store the full disks once in their original observation geometry. Expose geographic operations through xarray. Transform only when requested. A single scan tests preservation. The research use case spans many scans.
 
-Begin with one scan in its product-native fixed grid. Let a reader, a point selector and a regridder use it independently. A file conversion should succeed with the regridder completely unavailable. A regridding job should be able to read that same scan from either supported format.
+The [researcher's decision](#collection-through-time) defines the direction. The [handoff](PLAN.md#current-handoff) records what works today. The reader, native selector and optional resampler should operate on the same observation. Conversion and geographic selection must work without constructing interpolation weights. A requested derivation should accept either the original NetCDF or the equivalent native Zarr data.
 
 | Public request | Observable answer | Guarantee |
 |---|---|---|
-| Preserve a scan | Cloud and Moisture Imagery (CMI) and Data Quality Flags (DQF) on native axes | Recover the declared observations, source identity, masks and meanings. |
-| Find a point or region | Native pixels, actual centres and source references | Every answer traces to the selected source address. |
-| Make a regular grid | A new field with target axes, method and provenance | Reproduce the agreed derivation and report how quality was assigned. |
+| Build and open a time interval | Cloud and Moisture Imagery (CMI) and Data Quality Flags (DQF) on `(time, y, x)` within each compatible group | Recover each revision, observation time, bounds, native codes, masks and meanings. Preserve irregular sampling. |
+| Find a point or region through time | Native pixels, actual centres, source addresses and region membership | Resolve the request on each distinct grid. Keep original missingness and flags. |
+| Sample at new coordinates | A derived field with target coordinates, method and provenance | Reproduce the contributors and quality policy. Saving another grid is optional. |
 
 ### Where the work starts
 
@@ -68,7 +68,7 @@ Let p be the requested latitude and longitude. Let L(G, p) return the native add
 
 The request is 43.65° N, 79.38° W in Toronto, Ontario, Canada. Both grids are 5,424 × 5,424. The projection origins are 89.5° W and 75° W respectively. The flag describes the retrieved pixel. Checking its location exposes the error.
 
-**Proposed selection rule.** Confirm visibility and coverage before snapping. Project to native scan coordinates and choose the nearest centre on each axis, respecting descending y. Report ties under an explicit convention. Keep the selected quality flag even when another pixel looks better. The two-step check also catches swapped row and column indices.
+**Accepted selection rule.** Confirm visibility and coverage before snapping. Project to native scan coordinates and choose the nearest centre on each axis, respecting descending y. Report an exact tie as ambiguous. Keep the selected quality flag even when another pixel looks better. The two-step check also catches swapped row and column indices.
 
 ### When the output has a new address
 
@@ -104,7 +104,7 @@ Main [dispatches CMI and DQF separately](https://github.com/mickyals/goesdatabui
 
 ## 5. What to keep and where to intervene
 
-**Start with the existing objects.** The links below point to the code reviewed. The proposed changes describe boundaries a caller should be able to test.
+**Start with the required behaviour and its callers.** The links below describe the baseline at `a002273`. The suggested changes are candidates for review. Retaining a behaviour leaves its implementation open to consolidation or removal.
 
 | Component | Source observation | Smallest change to evaluate |
 |---|---|---|
@@ -182,7 +182,7 @@ The terminator is the zero contour. Its orientation and the illuminated side cha
 | Completion | Bind all 32 fields, observation time and bounds, grid, revision and required catalogue rows to one slot. Verify complete writes independently of the pixel values. | An interrupted or inconsistent slot stays incomplete. Repair it against the same plan. Never reclassify a failed write as scientific exclusion. |
 | Publication | Independently reopen the candidate, reconcile every selected revision and timestep with the catalogue and check all pairs on the output domain. | Any missing, extra, duplicated, shifted or unverified binding blocks publication. Keep the last accepted generation readable. |
 
-A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The [catalogue guide](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) describes the evidence columns. Recovery remains open.
+A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The [catalogue guide](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) describes the evidence columns. The [local recovery protocol](#what-must-survive-a-restart) protects native slots. Prepared output and publication still require separate checks.
 
 ## 7. Plan identity before writing
 
@@ -201,6 +201,10 @@ The [simplify branch](https://github.com/mickyals/goesdatabuilder/blob/db789f758
 
 The future behaviour depends on the frozen plan, source evidence and verified completion records. The next filename in the discovery order is incidental. A reader must be able to distinguish an absent scan, a committed missing value, a valid zero and an unfinished write.
 
+**30 December 2026 · Whole-timestep recovery.** The researcher delegated the recommended whole-slot restart for the bounded native build. Keep preallocated time, geometry and definitions immutable. Keep varying declarations with each slot. Complete each slot only after comparing all its signed fields to its own source, reloading its catalogue and synchronising the local data. A completion record binds source, group, slot, shared layout, science chunks and catalogue. Write the record last by atomic rename.
+
+On a new invocation recheck the plan and all earlier commitments before writing a pending field. A pending slot may contain any prefix of the science data or even its entire catalogue. Rebuild the whole slot, since partial reuse would need its own trustworthy evidence for each field. Damaged completed data or inconsistent shared metadata halt the build. Preserve the evidence for investigation. The [local trial](runs/2026-12-30-resume.md) covers process interruption. Coordinated multi-writer operation, object-store semantics and reader publication remain separate questions.
+
 ### Two acceptance laws
 
 `resume(interrupted build) ≃ clean build`
@@ -211,14 +215,15 @@ Compare declared content and source bindings, allowing differences in run logs. 
 
 ## 8. Keep the public interface small
 
-**Let the caller choose a product. Keep source discovery, physical storage and scientific policy independently testable.** These are proposed behaviours. The names below illustrate a design for review.
+**Use xarray as the research interface.** Keep source discovery, storage and scientific policy independently testable. The responsibilities below describe a proposed interface. A function, an accessor or an existing xarray operation can meet a request. Choose the smallest one that protects the observation.
 
 | Caller intent | Proposed contract | Existing home to consider |
 |---|---|---|
 | Inspect a source | Return scan identity, geometry, field definitions and unresolved validation checks. | GOESMetadataCatalog and GOESMultiCloudObservation |
-| Build native | Request native explicitly with a separate destination. Produce a group index with stable source lookup. | GOESPipelineOrchestrator and selected writes through ZarrStoreBuilder |
-| Build geographic | Use a declared target grid, compatible weights and named flag policy. Preserve the existing entry point. | GeostationaryRegridder and GOESZarrStore |
-| Query a native dataset | Start with a function on an open xarray dataset. Return source key, field, indices, centre, value, quality and status. | A small navigation function independent of the writer |
+| Build through time | Assign each revision a compatible group and slot. Verify prepared membership and completion before publication. | [Native planner and collection writer](../../goesdatabuilder/store/datasets/native_collection.py), shared [field writes](../../goesdatabuilder/store/datasets/native.py) and catalogue decisions |
+| Open an interval | Resolve the published revisions and expose compatible arrays by observation time. Retain links to the catalogue. | The verified inventory and ordinary xarray time selection within each group |
+| Select geographically | Resolve native addresses, actual centres and region membership. Preserve quality, source and time. | [Native point lookup](../../goesdatabuilder/data/goes/native.py) and xarray indexing |
+| Interpolate on request | Declare the target, coordinate system, contributors, missing-value rule and categorical flag policy. | Evaluate existing library operations alongside [the geographic implementation](../../goesdatabuilder/regrid/geostationary.py) |
 | Compute a derived quantity | Name required bands, units, co-registration and the output definition. | Inspect the existing [recipe helpers](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/utils/goes_composites.py#L2118-L2228) before adding a registry. |
 
 ### A compatibility rule for configuration
@@ -242,7 +247,7 @@ Apply [E15](../engineering.md#choosing-an-abstraction) to both the original code
 | [Band definitions](../../goesdatabuilder/data/goes/multicloudconstants.py) supply `ALL_BANDS`. Native `_FIELDS` expands the pairs. Catalogue statistics iterate 1 through 16. The [point reader](../../goesdatabuilder/data/goes/native.py) checks a named ancillary link. | Use one band inventory and one interpretation of a matched pair wherever the contracts agree. Keep raw CF validation and decoded point checks where each protects a different input. Test a missing or cross-linked DQF. |
 | [`process_single_observation`](../../goesdatabuilder/pipelines/goesmulticloudpipeline.py) appends time and fields directly. [`GOESZarrStore.append_observation`](../../goesdatabuilder/store/datasets/goesmulticloudzarr.py) separately allows optional DQF. [`ZarrStoreBuilder.write_array`](../../goesdatabuilder/store/zarrstore.py) already supports selected writes. | Trace callers of both append paths before consolidating. Reuse selected writes and the existing planned inverse for native slots. Keep one owner for completion. Preserve geographic compatibility and test BASE-03, LEGACY, RESUME and PUBLISH before retiring any route. |
 
-The [30 December run](runs/2026-12-30-full-disk.md) shares source inspection, revision checks, native grid identity and the band inventory. The geographic append paths remain separate.
+The [30 December run](runs/2026-12-30-full-disk.md) shares source inspection, revision checks, native grid identity and the band inventory. The [recovery writer](runs/2026-12-30-resume.md) shares field creation and writes with the one-scan path. Reconsider both writers' public surfaces, the observation wrapper, geographic append paths and weight cache as their callers are tested. Keep historical reads working during the pilot. Removal of public APIs requires researcher approval.
 
 Keep the independent NetCDF comparison in the tests. Sharing the production selector or eligibility calculation with its reference would hide the exact class of error the comparison must detect.
 
@@ -280,7 +285,7 @@ A mean of paired differences uses only column 4501 and gives **5.65289 K**. Subt
 | Baseline | Record revision and local changes. Characterise a legacy reader, a partial append and a mixed quality flag. | No writes to a live destination. |
 | M01 · One scan | Verify G16-20240628-18, write 16 CMI and 16 DQF arrays, reopen in plain xarray, check codes and navigation independently. | Keep legacy reads working. Skip the regridder and geographic mesh. |
 | M02 · Six scans | Verify grouping, catalogue round trip, the 16-pair rule for prepared data, conflict handling, interruption and replay. | Only verified complete slots can be published. Preserve native gaps and missingness. |
-| M03 · Queries | Prove the point series and box mask. Inspect transferred ranges and bytes for small reads. | Correct output alone cannot establish efficient access. |
+| M03 · Queries | Check observation-time intervals, point series and box masks. Inspect transferred ranges and bytes for these reads. | Correct output alone cannot establish efficient access. |
 | M04 · Throughput | Compare matched 24-hour runs and then 168 consecutive hours including a slow interval, day and night. | Require real backend evidence before forecasting archive cost. |
 | Derived product | Resolve categorical rules, invalid contributors, same-shape grids and cached weights. Reproduce a labelled derived output. | Keep historic data available. Choose any replacement policy explicitly. |
 
@@ -319,7 +324,21 @@ The researcher accepted the architectural review on the version2 checkout at a00
 
 **30 December clarification.** All 32 fields remain mandatory. Zero joint support in C01–C06 is allowed even for a completely dark recording. Daylight fraction is descriptive. The [full-disk definition](#prepared-timesteps) above specifies the implemented convention.
 
-Open decisions include precedence among competing hourly observations, treatment of anomalous time in chronological products, exact tie breaking, partial-field reuse on restart, derived quality rules and production cutover. The single-source pilot and the GROUP plan leave these questions open.
+### Collection through time
+
+**30 December 2026 · Researcher decision.** Native preservation, geographic selection and optional interpolation are the three core capabilities. The common user-facing data model is xarray. The primary unit of use is a collection through time. Apply parsimony to legacy and newly written code alike. No particular accessor, wrapper, interpolation algorithm or second persistent archive is required by this decision.
+
+For a compatible group `g`, let `s_k` be the revision at slot `k` and `t(s_k)` its decoded observation time. The [storage correspondence](#3-test-storage-and-navigation-independently) requires
+
+```text
+B(s_k) = (g, k)     time_g[k] = t(s_k)     Z[g, f, k, i, j] = N[s_k, f, i, j]
+```
+
+- **Time.** Each slot carries its scan bounds and revision. Adjacent slots can be hours or months apart. An absent scan, a missing pixel, an excluded revision and an interrupted write have different meanings. The [time control](REAL-DATA.md#observation-time-and-sampling) distinguishes coverage start from observation time. Test GROUP, PREPARED and SERIES.
+- **Space.** A collection can span several groups. An identical array shape does not establish geographic alignment. A change in flag definitions can also require a separate group on the same grid. Resolve native locations per geometry. Return a native window with a centre-inclusion mask for a geographic box. Test POINT, SERIES, BOX, DOMAIN and READS.
+- **Research choices.** Request a common spatial grid explicitly when needed. Nearest neighbour, bilinear interpolation in native coordinates and linear interpolation on a Delaunay triangulation are candidates with different contributors. Treat DQF categorically. Regularising time, filling gaps, filtering flags and fitting normalisation also require explicit choices. Test GRID-01, DQF-02 and EQUIV-01 for spatial derivations.
+
+Open decisions include the prepared output representation, precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover. The researcher retains authority over scientific meaning, architecture and release.
 
 ### Evidence and provenance
 
@@ -331,7 +350,7 @@ The six reference scans are from the [GOES-16 ABI-L2-MCMIPF catalogue](https://r
 
 [NOAA fixed-grid navigation](https://www.star.nesdis.noaa.gov/atmospheric-composition-training/satellite_data_goes_imager_projection.php) · [CF 1.13, section 3.5 on flags](https://cfconventions.org/Data/cf-conventions/cf-conventions-1.13/cf-conventions.html#flags) · [xarray decoding and masking](https://docs.xarray.dev/en/stable/generated/xarray.open_zarr.html) · [Zarr sharding](https://zarr.readthedocs.io/en/stable/user-guide/performance/#sharding).
 
-**First review.** Trace one source to a native address and a derived result. Agree on what is preserved and what is recomputed. The plan links each stage to the 25 proposed software checks.
+**Review method.** Trace a source revision to a native address and a derived result. Agree on what is preserved and what is recomputed. The [plan](PLAN.md#delivery-order) links each stage to the [acceptance cases](acceptance.csv).
 
 ## 12. Separate properties, statistics and methods
 

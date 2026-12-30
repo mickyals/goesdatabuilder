@@ -1,16 +1,16 @@
 # GOES Data Builder
 
-A Python package for processing GOES ABI L2+ Multi-Cloud (MCMIP) data from raw NetCDF files to CF-compliant Zarr V3 stores with metadata cataloging, Delaunay-based regridding, and pipeline orchestration.
+GOES Data Builder brings individual GOES ABI NetCDF scans together into time-indexed Zarr datasets for analysis and machine learning with xarray.
 
 ## Overview
 
-GOES Data Builder provides a pipeline for transforming raw geostationary-projected GOES ABI NetCDF files into analysis-ready Zarr stores with CF-compliant metadata, provenance tracking, and quality control. The pipeline handles coordinate transformation from geostationary fixed grid (x/y radians) to regular lat/lon, with extended DQF flags that track interpolation artifacts.
+The [native refactor](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#collection-through-time) aims to store each full disk once in its original observation geometry, expose geographic selection through xarray and interpolate only on request.
 
-For a single full-disk source, [native conversion](#one-native-scan) preserves the fixed grid and the original quality flags. Choose the geographic pipeline when you need an interpolated latitude/longitude grid.
+- **Build a native time series locally.** [Plan compatible groups](#plan-native-groups) and [build or resume a collection](#resume-a-native-collection) of ABI-L2-MCMIPF files. Open each group with xarray to select observation times on its original `(time, y, x)` grid. [Single-scan conversion and point lookup](#one-native-scan) are also available.
+- **Check eligibility.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) evaluates all 16 measurement and quality pairs. The local collection writer preserves every planned revision. Prepared selection in the writer, verified publication and collection-wide geographic queries remain [work in progress](goesdatabuilder-docs/refactor/PLAN.md#current-handoff).
+- **Create a regular latitude–longitude grid.** The existing [geographic pipeline](#geographic-pipeline-architecture) produces interpolated output separately. Native storage requires no regridding.
 
-For the native refactor, see the [current handoff](goesdatabuilder-docs/refactor/PLAN.md#current-handoff). The [full-disk catalogue](#measure-full-disk-support-and-daylight) can evaluate the [prepared timestep rule](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-timesteps). Multi-scan recovery and publication remain open.
-
-### Key Features
+### Geographic pipeline features
 
 - **Pipeline orchestration** with checkpointing, error recovery, retry logic, and data-driven region detection (`GOESPipelineOrchestrator`)
 - **CF-compliant Zarr V3 storage** with region groups, band arrays, cached validation, and provenance attributes (`GOESZarrStore`)
@@ -186,6 +186,37 @@ print(loaded.full_disk_selection(plan)[["time", "status", "reason"]])
 ```
 
 Each full disk needs all 16 CMI fields and their matching DQFs. Retain reflective C01–C06 even when completely dark. Each of C07–C16 needs at least one jointly observed pixel. Daylight fraction estimates the share of Earth-facing centres with the Sun above the horizon at observation time. The [catalogue guide](goesdatabuilder-docs/data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) explains the counts and unresolved cases. Eligibility alone cannot establish that the arrays were stored.
+
+### Resume a native collection
+
+Continue from [Plan native groups](#plan-native-groups). Use a dedicated new directory on a local POSIX filesystem. Keep the plan and all original files available. Each call checks the inventory before writing. To restart, supply the same labels and source revisions in any order.
+
+```python
+import xarray as xr
+
+from goesdatabuilder import GOESMetadataCatalog, build_native_collection
+
+candidate = build_native_collection(sources, "output/native-candidate", expected=plan)
+digest = plan["inventory"]["G16-20240628-18"]
+binding = plan["slots"][digest]
+group = candidate / "groups" / (binding["group"] + ".zarr")
+with xr.open_zarr(group, consolidated=False, chunks=None) as ds:
+    day = ds.sel(time=slice("2024-06-28", "2024-06-28"))
+    print(day.time.values, day.CMI_C13.shape)
+    scan = ds.isel(time=binding["slot"])
+    assert scan.source_sha256.item() == digest
+    print(scan.time.values, scan.CMI_C13.shape)
+catalog = GOESMetadataCatalog.from_csv(candidate / "catalog" / digest)
+print(catalog.observations[["observation_id", "daylight_fraction"]])
+```
+
+For this reference inventory, the selected day contains three full disks near 04:05, 18:05 and 19:05 UTC. Check the timestamps before constructing fixed-duration training windows. The example uses one compatible group. The collection directory holds a manifest and multiple Zarr groups.
+
+`build_native_collection` preserves each unique native scan and measures the full disk while writing. It does not filter by prepared eligibility. You can omit a separate catalogue pass. Only use the candidate after the call succeeds. The initial layout includes all planned times, even for unfinished slots.
+
+An interruption before the completion record leaves that slot pending. Restart rewrites its 32 fields and catalogue. Replaying a verified complete slot checks its bytes without writing it again. A changed inventory, modified completed data, or corrupt shared metadata stops the build. Keep the affected directory for diagnosis and use a fresh destination for a new generation. Never edit completion records to bypass verification.
+
+The [recovery protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#what-must-survive-a-restart) covers one coordinator and bounded local inventories. This candidate has no public reader switch or publication guarantee.
 
 ### Pipeline Usage
 
