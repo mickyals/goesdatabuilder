@@ -20,9 +20,13 @@ def _axis(ds: xr.Dataset, name: str) -> tuple[np.ndarray, np.ndarray]:
     # A slice preserves the source metadata but renumbers array positions.
     # Verify the full fixed grid before reporting indices as source addresses.
     extent = ds[f"{name}_image_bounds"]
-    if extent.attrs.get("units") != "rad" or extent.shape != (2,):
+    # Older ABI headers omit extent units. Accept that omission only after
+    # checking both edges and every centre against the radian axis below.
+    if extent.attrs.get("units", axis.attrs["units"]) != "rad" or extent.shape != (2,):
         raise ValueError(f"Expected {name} image bounds in radians")
     edges = np.asarray(extent.values, dtype=np.float64)
+    if not np.isfinite(edges).all():
+        raise ValueError(f"Invalid {name} image bounds")
     packing = ds.get(f"packed_{name}", axis).encoding
     step = float(packing["scale_factor"])
     expected = edges[0] + (np.arange(values.size) + 0.5) * step

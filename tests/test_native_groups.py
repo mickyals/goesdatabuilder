@@ -1,0 +1,171 @@
+"""Check native group planning and round-trip the two older scans in disposable stores."""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import netCDF4
+import numpy as np
+import xarray as xr
+
+from goesdatabuilder import GOESMultiCloudObservation, build_native, plan_native, read_native_point
+from goesdatabuilder.store.datasets.native import _validate_source
+from goesdatabuilder.store.datasets.native_collection import _compatibility
+from tests.reference import EVIDENCE, records, verified_inventory
+
+
+@unittest.skipUnless(os.environ.get("M02_CACHE"), "Blocked: provide all six verified originals via M02_CACHE")
+class NativeGroups(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = verified_inventory()
+        cls.inventory = {row["case_id"]: path for path, row in cls.sources.items()}
+
+    def test_compatibility(self):
+        reference = {r["case_id"]: r for r in records(EVIDENCE / "netcdf-audit.csv")}
+        flags = {
+            (r["storage_group"], r["field"]): r
+            for r in records(EVIDENCE / "field-definitions.csv")
+            if r["field"].startswith("DQF_C")
+        }
+        measured = {}
+        for case, path in self.inventory.items():
+            with GOESMultiCloudObservation.open_source(path) as raw:
+                measured[case] = _compatibility(raw, xr.decode_cf(raw))
+                if case.startswith("G16-2017"):
+                    self.assertEqual(raw.CMI_C01[641, 3094].item(), 0)
+                    self.assertEqual(raw.DQF_C01[641, 3094].item(), 2)
+                for band in range(1, 17):
+                    name = f"DQF_C{band:02d}"
+                    actual = raw[name].attrs
+                    expected = flags[reference[case]["storage_group"], name]
+                    np.testing.assert_array_equal(
+                        actual["flag_values"], np.fromstring(expected["flag_values"], sep=" ")
+                    )
+                    self.assertEqual(actual["flag_meanings"], expected["flag_meanings"])
+        for a in measured:
+            for b in measured:
+                for i, key in enumerate(("grid_group", "storage_group")):
+                    self.assertEqual(
+                        measured[a][i] == measured[b][i], reference[a][key] == reference[b][key], (a, b, key)
+                    )
+
+    def test_stable_slots(self):
+        inventory = dict(self.inventory, duplicate=self.inventory["G16-20240628-18"], absent=None)
+        plan = plan_native(inventory)
+        frozen = json.loads(json.dumps(plan, sort_keys=True))
+        self.assertEqual(plan, plan_native(dict(reversed(inventory.items())), expected=frozen))
+        self.assertIsNone(plan["inventory"]["absent"])
+        self.assertEqual(plan["inventory"]["duplicate"], plan["inventory"]["G16-20240628-18"])
+        self.assertEqual(set(plan["slots"]), {r["file_sha256"] for r in self.sources.values()})
+        inverse = {}
+        for path, r in self.sources.items():
+            digest = plan["inventory"][r["case_id"]]
+            slot = plan["slots"][digest]
+            self.assertEqual(digest, r["file_sha256"])
+            self.assertEqual(slot["observation_id"], r["observation_id"])
+            self.assertEqual(slot["dataset_name"], path.name)
+            self.assertEqual(slot["undeclared_extent_units"], ["x", "y"] if r["case_id"].startswith("G16-201") else [])
+            self.assertNotIn((slot["group"], slot["slot"]), inverse)
+            inverse[slot["group"], slot["slot"]] = digest
+            self.assertEqual(plan["groups"][slot["group"]][slot["slot"]], digest)
+        self.assertEqual(len({s["grid"] for s in plan["slots"].values()}), 2)
+        self.assertEqual(len({s["group"] for s in plan["slots"].values()}), 3)
+        audit = {r["case_id"]: r["storage_group"] for r in records(EVIDENCE / "netcdf-audit.csv")}
+        expected = {}
+        for row in sorted(self.sources.values(), key=lambda r: r["observation_utc"]):
+            expected.setdefault(audit[row["case_id"]], []).append(row["file_sha256"])
+        self.assertCountEqual(plan["groups"].values(), expected.values())
+
+    def test_changed_evidence(self):
+        source = self.inventory["G16-20240628-18"]
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / source.name
+            shutil.copyfile(source, copy)
+            original = plan_native({"daylight": source})
+            self.assertEqual(original, plan_native({"daylight": copy}, expected=original))
+            with netCDF4.Dataset(copy, mode="r+") as ds:
+                ds["percent_uncorrectable_GRB_errors"][...] = np.float32(0.25)
+            with self.assertRaisesRegex(ValueError, "frozen plan"):
+                plan_native({"daylight": copy}, expected=original)
+            with self.assertRaisesRegex(ValueError, "Conflicting source revisions"):
+                plan_native({"original": source, "changed": copy})
+
+    def test_definition_and_grid_changes(self):
+        with GOESMultiCloudObservation.open_source(self.inventory["G16-20240628-18"]) as raw:
+            ds = xr.decode_cf(raw)
+            grid, group = _compatibility(raw, ds)
+            raw.DQF_C01.attrs["percent_good_pixel_qf"] = np.float32(0.5)
+            self.assertEqual(_compatibility(raw, ds), (grid, group))
+            scale = raw.CMI_C13.attrs["scale_factor"]
+            raw.CMI_C13.attrs["scale_factor"] = np.float64(scale)
+            self.assertNotEqual(_compatibility(raw, ds)[1], group)
+            raw.CMI_C13.attrs["scale_factor"] = scale
+            raw.DQF_C01.attrs["flag_meanings"] = raw.DQF_C01.attrs["flag_meanings"].replace("good_pixel_qf", "changed")
+            new_grid, new_group = _compatibility(raw, ds)
+            self.assertEqual(new_grid, grid)
+            self.assertNotEqual(new_group, group)
+            shifted = ds.assign_coords(x=ds.x + np.float32(0.000056))
+            shifted.x.attrs = ds.x.attrs
+            self.assertNotEqual(_compatibility(raw, shifted)[0], grid)
+            ds.x_image_bounds.attrs["units"] = "degrees"
+            with self.assertRaisesRegex(ValueError, "radians"):
+                _validate_source(raw, ds)
+
+    def test_older_extent_without_units_still_requires_full_axis(self):
+        with GOESMultiCloudObservation.open_source(self.inventory["G16-20170228-00"]) as raw:
+            ds = xr.decode_cf(raw)
+            self.assertNotIn("units", ds.x_image_bounds.attrs)
+            _validate_source(raw, ds)
+            with self.assertRaisesRegex(ValueError, "full native x"):
+                _validate_source(raw, ds.isel(x=slice(1, None)))
+            # Preserve shape, endpoints and monotonicity while moving one centre.
+            values = ds.x.values.copy()
+            values[100] += np.float32(0.00001)
+            shifted = ds.assign_coords(x=ds.x.copy(data=values))
+            with self.assertRaisesRegex(ValueError, "full native x"):
+                _validate_source(raw, shifted)
+            ds.x.attrs.pop("units")
+            with self.assertRaisesRegex(ValueError, "radians"):
+                _validate_source(raw, ds)
+
+    def test_older_native_scans(self):
+        for case in ("G16-20170228-00", "G16-20180629-18"):
+            source = self.inventory[case]
+            row = self.sources[source]
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                dest = build_native(
+                    source,
+                    Path(tmp) / "scan.zarr",
+                    expected_sha256=row["file_sha256"],
+                    expected_observation_id=row["observation_id"],
+                )
+                with (
+                    netCDF4.Dataset(source) as original,
+                    xr.open_zarr(dest, decode_cf=False, consolidated=False, chunks=None) as packed,
+                    xr.open_zarr(dest, consolidated=False, chunks=None) as decoded,
+                ):
+                    original.set_auto_maskandscale(False)
+                    self.assertEqual(packed.attrs["instrument_type"], original.instrument_type)
+                    for axis in ("x", "y"):
+                        extent = f"{axis}_image_bounds"
+                        self.assertNotIn("units", original[extent].ncattrs())
+                        self.assertNotIn("units", packed[extent].attrs)
+                        np.testing.assert_array_equal(packed[extent].values, original[extent][:])
+                        var = original[axis]
+                        np.testing.assert_array_equal(decoded[axis].values, var[:] * var.scale_factor + var.add_offset)
+                    i, j = int(row["row_0"]), int(row["column_0"])
+                    for name in ("CMI_C01", "DQF_C01", "CMI_C13", "DQF_C13"):
+                        self.assertEqual(packed[name][0, i, j].item(), int(row[name + "_raw"]))
+                    point = read_native_point(
+                        decoded, 1, latitude=float(row["query_lat_deg"]), longitude=float(row["query_lon_deg"])
+                    )
+                    self.assertEqual((point["row"], point["column"]), (i, j))
+                    self.assertEqual(point["status"], "observed")
+                    self.assertEqual(point["quality"], int(row["DQF_C01_raw"]))
+                    if case == "G16-20170228-00":
+                        self.assertEqual(point["value"], 0)
+                        self.assertTrue(np.isnan(decoded.CMI_C01[0, 0, 0].item()))

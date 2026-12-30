@@ -25,7 +25,10 @@ def _validate_source(raw: xr.Dataset, decoded: xr.Dataset) -> None:
         raise ValueError("Expected an ABI-L2-MCMIPF full disk source")
     if not raw.attrs.get("id") or raw.attrs.get("platform_ID") != f"G{match['satellite']}":
         raise ValueError("Missing observation identity or inconsistent platform")
-    if not raw.attrs.get("instrument_ID") or "ABI" not in raw.attrs.get("instrument_type", ""):
+    instrument = raw.attrs.get("instrument_type", "")
+    if not raw.attrs.get("instrument_ID") or not (
+        "ABI" in instrument or instrument == "GOES R Series Advanced Baseline Imager"
+    ):
         raise ValueError("Missing or inconsistent ABI instrument identity")
     if raw["t"].ndim or raw.t.attrs.get("bounds") != "time_bounds" or raw.time_bounds.shape != (2,):
         raise ValueError("Expected one observation time and two scan bounds")

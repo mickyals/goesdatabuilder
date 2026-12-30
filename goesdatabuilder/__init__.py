@@ -10,6 +10,7 @@ from .data.goes.native import read_native_point
 from .pipelines.goesmulticloudpipeline import GOESPipelineOrchestrator
 from .store.datasets import GOESZarrStore
 from .store.datasets.native import build_native
+from .store.datasets.native_collection import plan_native
 from .utils.config import ConfigError, get_config, set_config
 
 __version__ = "1.0.0"
@@ -22,6 +23,7 @@ __url__ = "https://github.com/mickyals/goesdatabuilder"
 __all__ = [
     # Core classes
     "build_native",
+    "plan_native",
     "read_native_point",
     "GOESMultiCloudObservation",
     "GOESMetadataCatalog",

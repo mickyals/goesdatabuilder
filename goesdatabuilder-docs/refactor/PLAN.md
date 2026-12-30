@@ -1,8 +1,22 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**29 December 2026 · M02 CATALOG**
+**29 December 2026 · M02 GROUP**
 
 ## Current handoff
+
+**GROUP passed for all six GOES-16 originals. Work is paused for discussion at the researcher’s request.** See the [run record](runs/2026-12-29-group.md) for the source IDs, bindings, revision digest, commands, failures and limits. The [cumulative ledger](runs/2026-12-29-group.csv) has 11 passing cases and 14 unrun. Only GROUP changed since CATALOG.
+
+| Topic | Current evidence |
+|---|---|
+| Repository | The sole checkout is `goesdatabuilder-native` on `refactor/native-goes-zarr`. Commit `09c3792ae7acd19d554ddbfcd65a5861fbc6f235` includes the research records, M01 and CATALOG. GROUP changes remain unstaged. Include the new planner, tests and run records when reviewing. |
+| Planning | [plan_native](../../README.md#plan-native-groups) reads a bounded inventory. The six revisions map to two grids and three groups of sizes 1, 1 and 4. A reversed listing reproduced every assignment. Repeated bytes share one slot, explicit gaps remain visible and conflicting revisions stop planning. |
+| Older sources | The [approved rule](GOES-refactor-framework.md#accepted-decisions--29-december-2026) resolved the older instrument wording and missing extent units after the initial failures. Single-source writes preserved the original declarations and complete axes. The 2017 C01 zero at (641, 3094) remained observed with DQF 2. |
+| Verification | All 22 tests passed without skips on Python 3.14.2. The stronger independent slot-order check also passed separately. The fresh-process daylight comparison matched all 941,432,832 signed codes. |
+| Limits | The plan assigns addresses within a frozen inventory. It provides no completion or publication guarantee. The older field comparisons used selected pixels. No multi-source store or production data changed. |
+
+**First unfinished case is M02 RESUME.** Discuss whether to rebuild an incomplete slot or reuse independently verified fields. Completed slots must survive replay without field rewrites. The researcher has deferred this choice. RESUME and PUBLISH remain unrun.
+
+## Previous handoff · M02 CATALOG
 
 **CATALOG passed for the six GOES-16 originals.** The [run record](runs/2026-12-29-catalog.md) contains the observation IDs, source checks, settings, implementation digest, commands, failures and limits. The [cumulative ledger](runs/2026-12-29-catalog.csv) contains ten passing cases and 15 unrun. The nine earlier entries retain their M01 evidence. See the [catalogue guide](../data/goes/multicloudcatalog.md) for a working example.
 
@@ -13,7 +27,7 @@
 | Evidence and compatibility | Use `hash_sources=True` to distinguish different bytes with the same declared identity. Legacy quality CSVs have no source key. They remain readable. Rebuild into a fresh directory to obtain keyed metrics. Header checks prevent a mixed-schema append. Interrupted writes remain a risk. |
 | Decisions | The [mathematical framework](GOES-refactor-framework.md) includes [accepted decisions](GOES-refactor-framework.md#accepted-decisions--29-december-2026). No scientific filter, automatic conflict resolution, or production cutover was introduced. |
 
-**First unfinished behaviour is M02 GROUP.** Check the older instrument wording and the missing units on `x_image_bounds` and `y_image_bounds` in the 2017 and 2018 originals against the declared radian axes before enabling native writes for those scans. Test two grids, three strict storage groups, stable revision-to-slot assignments, repeated locations, conflicting evidence and gaps. RESUME and PUBLISH follow separately.
+**M02 GROUP was the next case at this point.** Check the older instrument wording and the missing units on `x_image_bounds` and `y_image_bounds` in the 2017 and 2018 originals against the declared radian axes before enabling native writes for those scans. Test two grids, three strict storage groups, stable revision-to-slot assignments, repeated locations, conflicting evidence and gaps. RESUME and PUBLISH follow separately.
 
 ## Previous handoff · Baseline and M01
 

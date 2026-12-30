@@ -139,6 +139,34 @@ if len(catalog):
     files = GOESMultiCloudObservation.get_nc_files("output/catalog")
 ```
 
+### Plan native groups
+
+Use `plan_native` to assign each source revision a zero-based slot in a compatible storage group. The function reads local files and returns a JSON-compatible plan without creating a store. For this example, set `M02_CACHE` to the [verified cache of six originals](goesdatabuilder-docs/refactor/REAL-DATA.md#reproduce-the-input-check).
+
+```python
+import csv
+import json
+import os
+from pathlib import Path
+
+from goesdatabuilder import plan_native
+
+cache = Path(os.environ["M02_CACHE"])
+with open("goesdatabuilder-docs/refactor/goes16-point-checks.csv", newline="") as manifest:
+    scans = list(csv.DictReader(manifest))
+sources = {r["case_id"]: cache / r["file_sha256"] / Path(r["url"]).name for r in scans}
+plan = plan_native(sources)
+assert plan["inventory"] == {r["case_id"]: r["file_sha256"] for r in scans}
+
+digest = plan["inventory"]["G16-20240628-18"]
+binding = plan["slots"][digest]
+assert plan["groups"][binding["group"]][binding["slot"]] == digest
+frozen = json.loads(json.dumps(plan))
+plan_native(dict(reversed(sources.items())), expected=frozen)
+```
+
+The daylight scan occupies slot 1 of the four-member group. The 2018 scan uses the same grid and a different DQF vocabulary, so it belongs to another group. Slots are stable within a frozen inventory. Replaying with `expected` checks the labels, revisions and assignments. Repeated bytes share a slot. Use `None` for an explicit gap. The planner infers no hourly cadence and stops on conflicting revisions.
+
 ### Pipeline Usage
 
 ```python
