@@ -159,6 +159,15 @@ Run the [RESUME commands](runs/2026-12-30-resume.md#commands) with the six verif
 
 A matching native build establishes recovery only. PREPARED requires the verified index and its independently checked xarray views. PUBLISH requires a reader-visible transition with a previous generation protected.
 
+## Local publication checks
+
+Use the [PUBLISH commands](runs/2026-12-30-publish.md#commands) in a new private root. Verify all six pinned NetCDFs. Change one inventory entry only. In the first generation explicitly set G16-20240628-18 to `None`. In the second supply the original at that label. This is a controlled gap in the trial inventory. It makes no claim about archive availability.
+
+1. Prepare and publish the first generation. Keep it intact. Stop the second build after CMI_C01 in the daylight slot. Confirm the earlier 04 UTC slot is complete and the partial slot lacks DQF_C01 and a receipt. Refuse publication, preserve the pointer bytes and open the old generation successfully.
+2. Resume in reverse order. On the private candidate alone, truncate one committed band table. Require refusal and a readable first generation, then restore the exact trial bytes. Separately try an internally consistent false C07 exclusion against the unchanged source.
+3. Stop the publisher after it has synchronised the temporary pointer and before replacement. Reopen the first generation. Hold ordinary and Dask readers open across the retry. Read their pixels only after the switch. Require physical position 1 to retain the old 19 UTC time, ID, C13 code 2298, DQF 0 and associated catalogue. A new reader must instead see 18 UTC, code 2861 and DQF 0 at the same position. Require two and three June 28 scans respectively, with zero and one observations in the 18:04–18:06 UTC window.
+4. For each advertised generation independently reopen packed and decoded views in a fresh process. Compare every physical and selected slot with its own verified source as in PREPARED. Require the same limits, exact metadata bindings and all expected chunk keys. Check the pointer and verification record against the prepared index. Preserve the previous generation throughout. No production switch is part of this trial.
+
 ## Legacy CSV observations
 
 The researcher supplied four local CSVs in `~/Downloads`. They are optional context outside Git. The [CATALOG record](runs/2026-12-29-catalog.md#results) gives the original row counts. These files describe a different inventory from the six verified originals. The following read-only comparisons on 29 December 2026 establish CSV contents only.

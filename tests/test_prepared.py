@@ -13,7 +13,13 @@ from unittest.mock import patch
 import pandas as pd
 from xarray.backends.netCDF4_ import NetCDF4ArrayWrapper
 
-from goesdatabuilder import GOESMetadataCatalog, build_native_collection, open_prepared_collection
+from goesdatabuilder import (
+    GOESMetadataCatalog,
+    build_native_collection,
+    open_prepared_collection,
+    open_published_collection,
+    publish_collection,
+)
 from goesdatabuilder.store.datasets import native_collection as native
 from tests.reference import DAYLIGHT, verified_source
 from tests.verify_prepared import expected_membership, reference_counts
@@ -41,7 +47,8 @@ class Prepared(unittest.TestCase):
         cls.row = row
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
-        cls.root = Path(scratch.name) / "candidate"
+        cls.publication = Path(scratch.name)
+        cls.root = cls.publication / "generations" / "candidate"
         alias = source.parent / ".." / source.parent.name / source.name
         cls.inventory = {DAYLIGHT: source, "alias": alias, "gap": None}
         build_native_collection(cls.inventory, cls.root)
@@ -140,3 +147,52 @@ class Prepared(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "completion evidence"):
                 with open_prepared_collection(self.root):
                     self.fail("opened a changed catalogue")
+            # Even an internally consistent false exclusion must not be
+            # advertised. Recompute the commitments in this private fixture.
+            marker = self.root / "complete" / f"{self.digest}.json"
+            with restored(marker), restored(self.index):
+                receipts[self.digest]["catalog"] = native._seal_tree(directory)
+                native._write_json(marker, receipts[self.digest])
+                native._write_json(self.index, native._membership(self.root, manifest, receipts))
+                with open_prepared_collection(self.root) as groups:
+                    self.assertEqual(groups[self.group].sizes["time"], 0)
+                with self.assertRaisesRegex(ValueError, "catalogue differs"):
+                    publish_collection(self.publication, "candidate", sources=self.inventory)
+                self.assertFalse((self.root / "verified.json").exists())
+                self.assertFalse((self.publication / "CURRENT.json").exists())
+
+    def test_catalogue_count_drift(self):
+        directory = self.root / "catalog" / self.digest
+        path = directory / "band_statistics.csv"
+        reference = GOESMetadataCatalog.from_csv(directory)
+        bands = reference.band_statistics
+        with restored(path):
+            # Reduce support by one without changing eligibility or violating
+            # the marginal bounds. Selection alone cannot detect this fault.
+            bands.loc[bands.band == 7, "joint_observed_count"] -= 1
+            bands.to_csv(path, index=False)
+            changed = GOESMetadataCatalog.from_csv(directory)
+            self.assertEqual(changed.full_disk_selection(self.plan).iloc[0].status, "eligible")
+            with self.assertRaisesRegex(ValueError, "band_statistics.joint_observed_count"):
+                native._check_catalog(directory, reference)
+
+    def test_publication_boundary(self):
+        pointer = self.publication / "CURRENT.json"
+        self.addCleanup(pointer.unlink, missing_ok=True)
+        with self.assertRaisesRegex(ValueError, "No published"):
+            with open_published_collection(self.publication):
+                self.fail("discovered an unpublished generation")
+        for name in ("..", "candidate/..", "/tmp", "linked"):
+            if name == "linked":
+                link = self.root.with_name(name)
+                link.symlink_to(self.root)
+                self.addCleanup(link.unlink)
+            with self.assertRaises(ValueError):
+                publish_collection(self.publication, name, sources=self.inventory)
+        with native._coordinator(self.publication):
+            with self.assertRaises(BlockingIOError):
+                publish_collection(self.publication, "candidate", sources=self.inventory)
+        pointer.write_text(json.dumps({"generation": "candidate"}))
+        with self.assertRaisesRegex(ValueError, "verification record"):
+            with open_published_collection(self.publication):
+                self.fail("opened an unverified generation")

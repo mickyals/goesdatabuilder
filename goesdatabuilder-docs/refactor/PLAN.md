@@ -1,10 +1,28 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M02 PREPARED**
+**30 December 2026 · M02 PUBLISH**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**Scope and revision.** Local POSIX publication on `refactor/native-goes-zarr` from PREPARED commit `2252501a36eacdeae4ca8204d1a21bcc5be6b8b6`. See the [accepted design](GOES-refactor-framework.md#local-publication), [usage](../../README.md#publish-a-local-collection), [protocol](REAL-DATA.md#local-publication-checks), [run record](runs/2026-12-30-publish.md) and [cumulative ledger](runs/2026-12-30-publish.csv). This is a disposable trial. No production destination or remote coordination is involved.
+
+**Reader contract.** Build privately under `generations/<name>`. Publication independently verifies the original sources, all slots, membership and catalogue before it replaces `CURRENT.json`. Each reader resolves that pointer once and uses its generation directory for all related data. Keep verified directories unchanged and accessible. Opening still incurs a full read of encoded commitments.
+
+**PUBLISH passed locally.** All five M02 cases have passed their assigned checks. The cumulative ledger has 14 passes and 12 unrun cases. All 34 tests passed without skips. Fresh readers matched all 32 fields for five full disks in the first generation and six in the second. The [six originals](goes16-point-checks.csv) were reverified after the trial.
+
+**Distinguishing observation.** The first inventory deliberately omitted G16-20240628-18. A partial write, damaged catalogue and process exit immediately before replacement all left the first pointer intact. After the successful switch, old xarray and Dask readers retained 19 UTC at position 1. A new reader saw 18 UTC there. The C13 codes at (638, 2545) were 2298 and 2861 with DQF 0 in both cases.
+
+**Verification correction.** Optimized Python disabled a pandas catalogue comparison. The separate selection check still blocked the false exclusion. The corrected writer and publisher use explicit comparisons, including a one-pixel count difference that leaves eligibility unchanged. Six focused tests passed normally and with optimization. See the [failure record](runs/2026-12-30-publish.md#findings-and-limits).
+
+**Next discussion.** Review M03 SERIES using the two real geometries, three storage groups and the existing point lookup. Keep observation times and gaps, revision keys, quality definitions, selected indices and actual centres visible. Establish how to measure read costs separately from opening and verifying the generation. BOX, DOMAIN and READS remain open. This trial makes no production release decision.
+
+### Start here
+
+Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [existing environment](runs/2026-12-29-group.md#commands-and-settings). Keep source files and [disposable runs](runs/2026-12-30-publish.md#commands) outside Git.
+
+## Previous handoff · M02 PREPARED
 
 **Accepted design.** The researcher chose [prepared membership over native slots](GOES-refactor-framework.md#prepared-membership-over-native-slots). This supersedes the earlier selection-before-allocation proposal below. One local native collection retains every successfully preserved revision, including excluded scans. An index records decisions, reasons and their evidence. The xarray views select only eligible slots. Unresolved required evidence blocks preparation. A damaged completed slot blocks opening and replay.
 
@@ -18,7 +36,7 @@
 
 **Next decision after PREPARED.** Discuss M02 PUBLISH separately. Its distinguishing case needs two disposable generations. An interrupted or invalid candidate must leave the previous generation readable. Readers should see one verified set of groups, catalogue, decisions and completion evidence through the switch. Production release, remote coordination, hourly precedence, time regularisation and M03 queries remain outside PREPARED.
 
-### Start here
+### Earlier PREPARED checkout instructions
 
 Use the single `goesdatabuilder-native` checkout. Check [AGENTS.md](../../AGENTS.md), branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). The [GROUP environment](runs/2026-12-29-group.md#commands-and-settings) defines the existing interpreter and cache. Verify source bytes before running the [PREPARED comparisons](runs/2026-12-30-prepared.md#commands). Keep all full scenes and scratch destinations outside Git.
 

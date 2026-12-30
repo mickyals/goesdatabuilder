@@ -215,7 +215,11 @@ def _slot_digest(group: Path, slot: int, *, sync: bool = False) -> str:
 
 def _write_json(path: Path, value: dict) -> None:
     partial = path.with_suffix(".partial")
-    partial.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    # A previous coordinator may have stopped before the rename. Never
+    # truncate an existing file or follow a link at the temporary name.
+    partial.unlink(missing_ok=True)
+    with partial.open("x") as stream:
+        stream.write(json.dumps(value, sort_keys=True, indent=2) + "\n")
     _sync(partial)
     partial.replace(path)
     _sync(path.parent)
@@ -252,20 +256,40 @@ def _initialize(dest: Path, plan: dict, headers: dict[str, _Header]) -> None:
         _sync(dest.parent)
 
 
-def _save_catalog(path: Path, record: dict) -> str:
-    """Replace unfinished tables, reload all three, and verify their rows before completion."""
+def _slot_catalog(record: dict) -> GOESMetadataCatalog:
     catalog = GOESMetadataCatalog()
     catalog._add_rows([record["global_attrs"]], record["band_statistics"], [record["data_quality"]])
+    return catalog
+
+
+def _check_catalog(path: Path, catalog: GOESMetadataCatalog) -> None:
+    """Check CSV round trips even when Python runs with assertions disabled."""
+    loaded = GOESMetadataCatalog.from_csv(path)
+    for name in ("observations", "band_statistics", "data_quality"):
+        expected, actual = getattr(catalog, name), getattr(loaded, name)
+        if not expected.columns.equals(actual.columns) or not expected.index.equals(actual.index):
+            raise ValueError(f"Committed catalogue differs in {name} rows or columns for {path.name}")
+        for column, reference in expected.items():
+            values = actual[column]
+            present = reference.notna()
+            same = present.equals(values.notna())
+            if same and pd.api.types.is_float_dtype(reference):
+                same = np.allclose(reference[present], values[present], rtol=1e-14, atol=1e-15)
+            elif same:
+                same = reference[present].eq(values[present]).all()
+            if not same:
+                raise ValueError(f"Committed catalogue differs in {name}.{column} for {path.name}")
+
+
+def _save_catalog(path: Path, record: dict) -> str:
+    """Replace unfinished tables, reload all three, and verify their rows before completion."""
+    catalog = _slot_catalog(record)
     # Only a pending slot reaches here. Its receipt commits all three tables
     # together. A killed export must leave no extra directory in the inventory.
     for filename in _TABLES:
         (path / filename).unlink(missing_ok=True)
     catalog.to_csv(path)
-    loaded = GOESMetadataCatalog.from_csv(path)
-    for name in ("observations", "band_statistics", "data_quality"):
-        pd.testing.assert_frame_equal(
-            getattr(catalog, name), getattr(loaded, name), check_dtype=False, rtol=1e-14, atol=1e-15
-        )
+    _check_catalog(path, catalog)
     checksum = _seal_tree(path, sync=True)
     _sync(path.parent)
     return checksum
@@ -315,8 +339,6 @@ def build_native_collection(
     """
     if os.name != "posix":
         raise OSError("Native collection recovery requires a local POSIX directory")
-    import fcntl
-
     if "://" in str(destination) or any("://" in str(path) for path in sources.values()):
         raise ValueError("Expected a local destination")
     dest = Path(destination)
@@ -326,13 +348,24 @@ def build_native_collection(
     plan = _plan(sources, expected, headers)
     if not dest.exists():
         _initialize(dest, plan, headers)
+    with _coordinator(dest):
+        if (dest / "verified.json").exists():
+            raise ValueError("Verified generations are immutable")
+        _resume(dest, plan, headers, prepare=prepare)
+    return dest
+
+
+@contextmanager
+def _coordinator(dest: Path) -> Iterator[None]:
+    """Exclude simultaneous local writes to a candidate or its publication root."""
+    import fcntl
+
     fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _resume(dest, plan, headers, prepare=prepare)
+        yield
     finally:
         os.close(fd)
-    return dest
 
 
 def _preflight(dest: Path, expected: dict | None = None) -> tuple[dict, dict, list]:

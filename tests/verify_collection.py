@@ -17,7 +17,7 @@ from tests.reference import DOCS, records, verified_inventory
 from tests.verify_native import ReopenedNative
 
 
-def audit(root, *, sources=None, counts=None, prepared=None):
+def audit(root, *, sources=None, counts=None, prepared=None, gaps=()):
     """Check every physical slot, including any excluded from the prepared view."""
     from goesdatabuilder import GOESMetadataCatalog, read_native_point
 
@@ -27,7 +27,7 @@ def audit(root, *, sources=None, counts=None, prepared=None):
     manifest = json.loads((root / "manifest.json").read_text())
     plan = manifest["plan"]
     expected = {r["case_id"]: r["file_sha256"] for r in sources.values()}
-    checks.assertEqual(plan["inventory"], expected)
+    checks.assertEqual(plan["inventory"], expected | dict.fromkeys(gaps))
     checks.assertEqual(set(plan["slots"]), set(expected.values()))
     checks.assertEqual({p.stem for p in (root / "complete").iterdir()}, set(expected.values()))
     checks.assertEqual({p.name for p in (root / "catalog").iterdir()}, set(expected.values()))
@@ -36,7 +36,8 @@ def audit(root, *, sources=None, counts=None, prepared=None):
     light = {r["case_id"]: r for r in records(DOCS / "runs/2026-12-30-illumination.csv")}
     groups = {}
     for r in records(DOCS / "evidence/netcdf-audit.csv"):
-        groups.setdefault(r["storage_group"], []).append(expected[r["case_id"]])
+        if r["case_id"] not in gaps:
+            groups.setdefault(r["storage_group"], []).append(expected[r["case_id"]])
     checks.assertCountEqual(plan["groups"].values(), groups.values())
     for path, row in sources.items():
         case = row["case_id"]

@@ -350,6 +350,21 @@ For example, removing the 18 UTC revision from the prepared view of the four com
 
 The [collection builder](../../goesdatabuilder/store/datasets/native_collection.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../../README.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
 
+### Local publication
+
+**30 December 2026 · Researcher decision.** Preserve each verified generation in its own directory. The [local publisher](../../goesdatabuilder/store/datasets/publication.py) switches one file, `CURRENT.json`, for the entire inventory. Readers resolve it once. A stable physical path matters because xarray can read a time coordinate long before it reads the corresponding imagery.
+
+For a generation `G`, record its name, the record format and the SHA-256 of its exact `prepared.json`. The prepared index already binds its decisions, rule, manifest and slot receipts. Each receipt binds the catalogue and encoded chunks. Preserve these relationships through the switch.
+
+1. Build or resume `generations/G` privately with preparation requested. No timestamp, group listing or presence of the prepared index advertises a generation.
+2. With exclusive local coordination on the publication root and candidate, compare the original inventory, layout, completion evidence and membership. Reopen all native slots, including exclusions. Check source identity, time and bounds, axes, field declarations, physical chunks, signed codes, full-disk counts and catalogue. Stop on disagreement.
+3. Write `verified.json` in the generation and synchronise it and the directory entries. This closes the generation to further builds. Write and synchronise the temporary pointer beside `CURRENT.json`, atomically replace the pointer, then synchronise the root. A failure before replacement leaves the previous pointer unchanged. A failure after replacement may leave the new generation visible. Recheck the pointer on retry.
+4. Each reader checks the pointer against that directory's verification record and prepared index, then opens the prepared xarray groups using the resolved path. All lazy reads and catalogue lookups follow that one generation. Retain older directories for previously opened readers.
+
+For example, inserting G16-20240628-18 into a previously explicit gap moves G16-20240628-19 from physical slot 1 to slot 2. At (638, 2545) both DQF_C13 values are zero. A reader mixing a cached 19 UTC time with the new slot 1 would report 265.44 K where the source gives 230.84 K. The [publication trial](REAL-DATA.md#local-publication-checks) distinguishes the two readers.
+
+This guarantee assumes trusted, cooperating processes on one local POSIX filesystem. Verification protects against incomplete or inconsistent data. External edits, directory reuse, power loss, distributed locks, retention policies and production cutover require separate controls.
+
 ### Evidence and provenance
 
 This design applies sections 3–6, 9–10, 14–15 and 20 of the JRT mathematical framework to GOESDataBuilder. The general abstractions guide the tests. The library remains independently usable. The 28 December native Zarr plan and review supply the M01–M04 scope and reference observations.

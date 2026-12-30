@@ -7,7 +7,7 @@ GOES Data Builder brings individual GOES ABI NetCDF scans together into time-ind
 The [native refactor](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#collection-through-time) aims to store each full disk once in its original observation geometry, expose geographic selection through xarray and interpolate only on request.
 
 - **Build a native time series locally.** [Plan compatible groups](#plan-native-groups) and [build or resume a collection](#resume-a-native-collection) of ABI-L2-MCMIPF files. Open each group with xarray to select observation times on its original `(time, y, x)` grid. [Single-scan conversion and point lookup](#one-native-scan) are also available.
-- **Open eligible observations.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) measures all 16 measurement and quality pairs. [Prepared views](#open-a-prepared-collection) select eligible times over the same native arrays. Publication and collection-wide geographic queries remain [work in progress](goesdatabuilder-docs/refactor/PLAN.md#current-handoff).
+- **Open eligible observations.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) measures all 16 measurement and quality pairs. [Prepared views](#open-a-prepared-collection) select eligible times over the same native arrays. [Local publication](#publish-a-local-collection) lets readers keep one verified generation open during an update.
 - **Create a regular latitude–longitude grid.** The existing [geographic pipeline](#geographic-pipeline-architecture) produces interpolated output separately. Native storage requires no regridding.
 
 ### Geographic pipeline features
@@ -216,7 +216,7 @@ For this reference inventory, the selected day contains three full disks near 04
 
 An interruption before the completion record leaves that slot pending. Restart rewrites its 32 fields and catalogue. Replaying a verified complete slot checks its bytes without writing it again. A changed inventory, modified completed data, or corrupt shared metadata stops the build. Keep the affected directory for diagnosis and use a fresh destination for a new generation. Never edit completion records to bypass verification.
 
-The [recovery protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#what-must-survive-a-restart) covers one coordinator and bounded local inventories. This candidate has no public reader switch or publication guarantee.
+The [recovery protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#what-must-survive-a-restart) covers one coordinator and bounded local inventories. Building and preparing a candidate leave the published selection unchanged.
 
 ### Open a prepared collection
 
@@ -246,6 +246,33 @@ Each value in `groups` is an xarray Dataset. The six originals yield groups of 1
 The [prepared index](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-membership-over-native-slots) records eligibility and reasons by revision. An excluded revision remains in the physical group. A prepared position can therefore differ from a physical slot. Resolve `source_sha256` through the manifest for the original address. Direct `xr.open_zarr` on a group bypasses preparation and completion checks.
 
 Opening this bounded, unpublished candidate verifies the complete set of encoded chunks and catalogue receipts before yielding lazy views. This incurs a full local verification read. Keep the directory unchanged while using it. Missing evidence blocks preparation. A changed commitment or decision stops replay and opening. Preserve the affected directory for investigation.
+
+### Publish a local collection
+
+For a bounded local POSIX trial, start with `sources` and `plan` from [Plan native groups](#plan-native-groups). Choose a dedicated root and a new generation name. Build directly in its permanent directory. Keep the original files at the same verified paths for publication.
+
+```python
+from pathlib import Path
+
+from goesdatabuilder import (
+    GOESMetadataCatalog, build_native_collection, open_published_collection, publish_collection,
+)
+
+root = Path("output/local-trial")
+name = "first"
+build_native_collection(sources, root / "generations" / name, expected=plan, prepare=True)
+publish_collection(root, name, sources=sources)
+
+with open_published_collection(root) as (generation, groups):
+    for ds in groups.values():
+        for digest in ds.source_sha256.values.tolist():
+            catalog = GOESMetadataCatalog.from_csv(generation / "catalog" / digest)
+            print(generation.name, catalog.observations[["time", "daylight_fraction"]])
+```
+
+Publication reopens all native fields and their sources, compares signed codes, declarations and support with the stored data and catalogue, and records the exact verified prepared index. Only then does it replace `CURRENT.json`. Each open resolves that file once. Use the returned directory for catalogue, manifest and decision reads. Compute lazy results inside the context. As with prepared reads, the initial integrity check reads the entire encoded collection.
+
+Treat verified generations as immutable. For the next inventory use a fresh name in the same root. Keep earlier directories for existing readers. If interrupted before the switch, retry publication with the same inputs. If an error occurs after replacement, check which generation opens and retry with the intended name. The [local protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#local-publication) assumes cooperating processes and provides no remote coordination or automatic removal of old data.
 
 ### Pipeline Usage
 
