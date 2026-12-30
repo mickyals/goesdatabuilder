@@ -1,0 +1,308 @@
+# GOESDataBuilder · A framework for the refactor
+
+**29 December 2026 · Design proposal and repository review · GOES-16 ABI-L2-MCMIPF**
+
+## 1. One observation, two products
+
+**A scientist should be able to change the storage format, ask for the same pixel and recover the same measurement.** A scientist asking for a regular latitude–longitude image is asking the library to compute another product. Those promises need different tests.
+
+Begin with one scan in its product-native fixed grid. Let a reader, a point selector and a regridder use it independently. A file conversion should succeed with the regridder completely unavailable. A regridding job should be able to read that same scan from either supported format.
+
+| Public request | Observable answer | Guarantee |
+|---|---|---|
+| Preserve a scan | Cloud and Moisture Imagery (CMI) and Data Quality Flags (DQF) on native axes | Recover the declared observations, source identity, masks and meanings. |
+| Find a point or region | Native pixels, actual centres and source references | Every answer traces to the selected source address. |
+| Make a regular grid | A new field with target axes, method and provenance | Reproduce the agreed derivation and report how quality was assigned. |
+
+### Where the work starts
+
+[Main at a002273](https://github.com/mickyals/goesdatabuilder/tree/a0022737df95203100331c26f4865531cc52710f) is the comparison baseline. [Simplify at db789f7](https://github.com/mickyals/goesdatabuilder/tree/db789f758547af4deac8d0f2d8604e9c16996dd5) was four commits ahead. [Testing at eb8deb7](https://github.com/mickyals/goesdatabuilder/tree/eb8deb732c4275aa5555f2529cdad635651078f3) was seven ahead and nine behind main. Compare the actual working branch before adopting a change. No branch merge is implied.
+
+### The first decision
+
+Keep the existing regridded reader working. Introduce an explicit native output into a separate destination. Treat any corrected derived quality policy as a separately identified product change. This allows a native pilot without rewriting the historical archive.
+
+**Evidence boundary.** Real GOES-16 observations from the [University of Toronto THREDDS catalogue](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/catalog.html) supply the numerical checks. The source audit is separate from software acceptance. The original audit ran no pipeline, benchmark or production build. The [M01 run record](runs/2026-12-29-m01.md) documents the subsequent software checks.
+
+## 2. Give each observation an address
+
+**The smallest observation is one field value at one native pixel in one scan revision.** That is one row in a table of individual readings. Pivot the fields into columns and the row key becomes (s, i, j). Both views address the same cells. The arrays can stay in their original layout.
+
+Let s identify a source revision, f a named field and (i, j) its zero-based row and column. Let G(s) identify the native grid and E(s, f) the field definition, including its packing rules. The observation domain Ω contains the addresses represented in the source. V(s, f) is the field’s value space. D describes the dataset.
+
+`D = (C, R, K, M)     a = (s, f, i, j) ∈ Ω     x(a) ∈ V(s, f)`
+
+| Part of D | GOES interpretation | Consequence for the library |
+|---|---|---|
+| C · Collections | Scans, revisions, fields, grids and indices | A filename or a time slot can change without changing the observation. |
+| R · Relations | The scan uses a grid. The CMI field has an associated DQF field. | Preserve each reference and its target. |
+| K · Constraints | Every committed address resolves to the intended source once. | Detect duplicates, conflicting revisions and partial writes. |
+| M · Meaning | Units, projection, scan angles, encoding, time convention and flag vocabulary | A matching integer or shape alone proves very little. |
+
+### Three independent comparisons
+
+1. **Same source?** Compare the declared observation ID and revision with platform, product, sector, interval and source evidence. Use a content digest when available. A conflicting revision at the same time requires a decision before writing.
+2. **Same grid?** Compare decoded x and y axes in order, their units, axis roles and projection parameters including ellipsoid, height, sweep and origin. This controls address reuse.
+3. **Same field definition?** Compare dtype and signedness, fill, scale, offset, valid range, units, cell methods and flag definitions. This controls which arrays may share static metadata.
+
+Grouping the six reference files by grid and field definitions yields **two grids and three storage groups**. The 2018 and 2024 scenes share geometry. Their DQF definitions cover codes 0–3 and 0–4 respectively. A point lookup can reuse its indices while the writer keeps their encodings separate.
+
+## 3. Test storage and navigation independently
+
+**Two readers can agree on the same wrong answer.** Check stored codes without navigation. Then check navigation against an independently established address.
+
+Map source revision s to group g and slot k through B. Keep the inverse. The packed NetCDF code N and Zarr code Z must match for every field and pixel.
+
+`B(s) = (g, k)     ⇒     Z[g, f, k, i, j] = N[s, f, i, j]`
+
+Compare masks, flags, coordinates and metadata separately. Require decoded values within one unit in the last place (ULP) of the decoded source type. Preserve the declared missing marker separately from the storage fill value. This covers the declared science data and metadata. Byte reconstruction of the original NetCDF container requires keeping that file.
+
+### Resolve the query before reading the value
+
+Let p be the requested latitude and longitude. Let L(G, p) return the native address selected on grid G, or an explicit out-of-domain result. The requested location, actual pixel centre and stored indices are distinct values. A point lookup reads x(s, f, i, j) at (i, j) = L(G(s), p).
+
+| Same 2017 scan and query | Row, column | Actual longitude | C13 | DQF |
+|---|---|---|---|---|
+| Resolve on the 2017 grid | 641, 3094 | 79.38979° W | 273.092 K | 0 |
+| Reuse the 2024 address | 638, 2545 | 93.87467° W | 259.488 K | 0 |
+
+The request is 43.65° N, 79.38° W in Toronto, Ontario, Canada. Both grids are 5,424 × 5,424. The projection origins are 89.5° W and 75° W respectively. The flag describes the retrieved pixel. Checking its location exposes the error.
+
+**Proposed selection rule.** Confirm visibility and coverage before snapping. Project to native scan coordinates and choose the nearest centre on each axis, respecting descending y. Report ties under an explicit convention. Keep the selected quality flag even when another pixel looks better. The two-step check also catches swapped row and column indices.
+
+### When the output has a new address
+
+A target pixel u can have several native contributors r. For a linear interpolator with valid inputs and weights w summing to one, the estimate and its quality have different rules. Let S(u) contain the contributing source addresses under the chosen policy.
+
+`CMI'(u) = Σ w[r] CMI(r)      DQF'(u) = policy({(r, DQF(r), w[r]) | r ∈ S(u)})`
+
+The sum runs over S(u). Keep the target grid and method with the result so the correspondence can be reproduced.
+
+## 4. A quality flag is a category
+
+**The main branch’s flag rule can assign a category that no contributing pixel had.** This is the first regression test I would write for the derived product.
+
+On main, [the DQF classifier](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/regrid/geostationary.py#L932-L987) uses proximity to an integer as evidence of uniform source quality. The [flag definitions](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/data/goes/multicloudconstants.py#L120-L145) reserve derived code 5 for mixed quality. In the 2024 daylight scan, read C01 at (402, 2151), (401, 2152) and (401, 2151), in that order. Apply these controlled weights to their recorded flags.
+
+`w = (1/4, 1/4, 1/2)     d = (0, 0, 2)     w · d = 1`
+
+| Source codes | Weighted value | Integer rule | Declared mixed-quality rule |
+|---|---|---|---|
+| 0, 0, 0 | 0 | 0 | 0 · unanimous |
+| 0, 0, 2 | 1 | 1 | 5 · mixed |
+| 2, 0, 0 | 0.5 | 5 | 5 · mixed |
+
+**Real control.** The packed C01 readings are 2653, 3130 and 3239. The flags are 0, 0 and 2. Replace the last pixel with (402, 2152) and all three flags become 0. The test fixes the weights to isolate classification. It makes no claim about a production triangulation or frequency.
+
+In the last row, the same three flags are reordered under fixed weights. In a separate arithmetic check, four of 24 mixed triples over 0, 1 and 2 yield integer weighted means. Arithmetic alone cannot pass the pipeline check.
+
+### Review both branches before porting
+
+Main [dispatches CMI and DQF separately](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L429-L446). The [simplify loop](https://github.com/mickyals/goesdatabuilder/blob/db789f758547af4deac8d0f2d8604e9c16996dd5/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L396-L417) sends both through [the continuous method](https://github.com/mickyals/goesdatabuilder/blob/db789f758547af4deac8d0f2d8604e9c16996dd5/goesdatabuilder/regrid/geostationary.py#L780-L811). Test the dispatcher and the categorical rule independently.
+
+**Recommendation.** Native output copies the original codes and their vocabulary. For a revised derived product, compare the contributing categories themselves. Define contributor support, missing values, direct hits and out-of-domain precedence explicitly. Preserve historical reads and record the policy version on new outputs. A scientific decision is required before changing published semantics.
+
+## 5. What to keep and where to intervene
+
+**Start with the existing objects.** The links below point to the code reviewed. The proposed changes describe boundaries a caller should be able to test.
+
+| Component | Source observation | Smallest change to evaluate |
+|---|---|---|
+| [Observation](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/data/goes/multicloud.py#L135-L152) | Indexing builds a subset. The lazy [open path](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/data/goes/multicloud.py#L308-L334) calls open_mfdataset over that object’s files. | Keep the public collection. Give native ingestion an explicit one-file open and close boundary. Count actual opens. |
+| [Catalogue](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/data/goes/multicloudcatalog.py#L111-L144) | scan_file opens the source and extracts several tables. | Share metadata extraction from an open dataset. Keep path-based scanning for inventory. |
+| [Orchestration](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L308-L375) | Both setup and store creation depend on a regridder. | Select the product before initialisation. The native path never constructs weights or a geographic mesh. |
+| [Geometry](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/regrid/geostationary.py#L860-L870) | For xarray inputs, equal shape short-circuits CMI and [DQF](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/regrid/geostationary.py#L1076-L1087). [Cache checks](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/regrid/geostationary.py#L710-L737) compare target sizes. | Require positive evidence of grid identity. Bind reusable weights to source, target and method. Reject unverified reuse. |
+| [GOES store](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/store/datasets/goesmulticloudzarr.py#L344-L423) | Geographic arrays use time, lat and lon. | Retain this layout for existing users. Give native arrays time, y and x with field-specific metadata. |
+| [Storage primitives](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/store/zarrstore.py#L620-L644) | The general store already supports a selected write. | Use that operation with a planned slot. Verify the active backend before changing the storage abstraction. |
+
+### A contract for each operation
+
+`O = (preconditions, computation, guarantees, output schema rule)`
+
+A point selector needs a geolocated grid and a query. It resolves a native address or reports why none exists. Its result carries the source key, indices and coordinates. The same selector can follow either reader if both supply the required geometry. A reader returning only an array of temperatures cannot meet this contract.
+
+### What the other branches offer
+
+Port relevant [reader lifetime tests](https://github.com/mickyals/goesdatabuilder/blob/eb8deb732c4275aa5555f2529cdad635651078f3/goesdatabuilder_tests/data/goes/test_multicloud.py#L381-L408) and [selection-write tests](https://github.com/mickyals/goesdatabuilder/blob/eb8deb732c4275aa5555f2529cdad635651078f3/goesdatabuilder_tests/store/test_zarrstore.py#L1031-L1055) after checking signatures. The [pipeline test file](https://github.com/mickyals/goesdatabuilder/blob/eb8deb732c4275aa5555f2529cdad635651078f3/goesdatabuilder_tests/pipelines/test_goesmulticloudpipeline.py) on testing has zero lines. Build the interruption check explicitly. The visible [main workflow](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/.github/workflows/pre-commit.yml) invokes pre-commit. Its presence supplies no end-to-end evidence.
+
+## 6. Specify a request before choosing an operator
+
+**“Give me C13 at this location” can refer to a measured native pixel or an interpolated value.** An API can make the distinction visible with one product choice and a documented selection rule.
+
+Write the question as P = (Q, E, F, K, μ). This describes what the user expects, including cases that need no statistical learning.
+
+| Part | Example for a point series over the six scans |
+|---|---|
+| Q · Requested answers | One result per requested source revision, field and location. Retain observation time. |
+| E · Evidence | The eligible scan revision, its native grid, CMI, matching DQF and definitions. |
+| F · Quantity | The decoded native C13 value at the selected pixel centre. An interpolated point is a different request. |
+| K · Constraints | Resolve each grid independently. Return the actual centre. Distinguish missing measurement, absent source and outside coverage. |
+| μ · Population | Return the requested records. For a summary, declare which records count and how time or area is weighted. |
+
+### Use the same question to compare paths
+
+Let q be the point request, N the source and Z the converted dataset. Read the original source and the converted group independently. After resolving the slot back to the source, the answers must agree on identity, coordinates, validity, quality and units, with the declared numerical tolerance.
+
+`q_N(s, p, f) ≃ q_Z(B(s), p, f)`
+
+For the 28 June 2024 daylight case, the source time is 18:05:06.934811 UTC. At row 638, column 2545 the C13 packed code is 2861, the temperature rounds to 265.438 K and the quality code is 0. A swap of the indices returns 288.237 K with the same quality code. Reject it.
+
+**A box has a different answer domain.** A native rectangular read can contain extra pixels. Return an inclusion mask for centres inside the requested geographic bounds. The reference box contains 23 centres in the 2017 grid and 15 in the other grid. The source data remain unchanged.
+
+**Composition check.** Cropping before interpolation can change a value near the boundary if a required source vertex is discarded. Compare a cropped full result with a result computed from a subset that retains every contributor. A faster read is equivalent only if the contributor set and weights survive.
+
+## 7. Plan identity before writing
+
+**A partially written scan can look like a real observation.** On main, [metadata is appended first](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L417-L475), then each field is appended separately. A failure after CMI and before its DQF can leave different array lengths. [Checkpoint continuation](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L786-L800) resumes by position. Test this as a failure scenario. No production corruption is asserted.
+
+The [simplify branch](https://github.com/mickyals/goesdatabuilder/blob/db789f758547af4deac8d0f2d8604e9c16996dd5/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L305-L388) offers selected writes and preallocation. Its [time search](https://github.com/mickyals/goesdatabuilder/blob/db789f758547af4deac8d0f2d8604e9c16996dd5/goesdatabuilder/store/datasets/goesmulticloudzarr.py#L442-L465) reads the time vector. Its [emptiness test](https://github.com/mickyals/goesdatabuilder/blob/db789f758547af4deac8d0f2d8604e9c16996dd5/goesdatabuilder/store/zarrstore.py#L518-L529) can compare a selection with fill values. A legitimate all-fill field and an incomplete write can look identical.
+
+### A minimal protocol for a bounded backfill
+
+1. **Plan.** Freeze the input inventory, field set and product definition. Assign each source revision one compatible group and slot. Retain a reverse mapping and reject collisions before writing.
+2. **Write.** Preallocate by group. A single coordinator owns each slot. Use bounded work for independent fields. Store the correct indices, time bounds, masks and required catalogue records.
+3. **Complete.** Mark a slot complete only after the required data and metadata are durable and checked. Persist completion separately from scientific values. Do not infer completion from zero, fill or a timestamp.
+4. **Publish.** Keep incomplete groups outside the advertised inventory. Publish the complete generation through a verified manifest or equivalent backend mechanism. Keep the old generation readable.
+
+### What must survive a restart?
+
+The future behaviour depends on the frozen plan, source evidence and verified completion records. The next filename in the discovery order is incidental. A reader must be able to distinguish an absent scan, a committed missing value, a valid zero and an unfinished write.
+
+### Two acceptance laws
+
+`resume(interrupted build) ≃ clean build`
+
+`replay(completed source, same contract) ⇒ 0 field rewrites`
+
+Compare declared content and source bindings, allowing differences in run logs. Interrupt after the first field and after catalogue persistence. Restart in a fresh process with the input listing reversed. A changed revision must fail before any competing write. Concurrent coordinators require a separate ownership protocol.
+
+## 8. Keep the public interface small
+
+**Let the caller choose a product. Keep source discovery, physical storage and scientific policy independently testable.** These are proposed behaviours. The names below illustrate a design for review.
+
+| Caller intent | Proposed contract | Existing home to consider |
+|---|---|---|
+| Inspect a source | Return scan identity, geometry, field definitions and unresolved validation checks. | GOESMetadataCatalog and GOESMultiCloudObservation |
+| Build native | Request native explicitly with a separate destination. Produce a group index with stable source lookup. | GOESPipelineOrchestrator and selected writes through ZarrStoreBuilder |
+| Build geographic | Use a declared target grid, compatible weights and named flag policy. Preserve the existing entry point. | GeostationaryRegridder and GOESZarrStore |
+| Query a native dataset | Start with a function on an open xarray dataset. Return source key, field, indices, centre, value, quality and status. | A small navigation function independent of the writer |
+| Compute a derived quantity | Name required bands, units, co-registration and the output definition. | Inspect the existing [recipe helpers](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/utils/goes_composites.py#L2118-L2228) before adding a registry. |
+
+### A compatibility rule for configuration
+
+An existing valid configuration that omits the product choice should keep the existing geographic behaviour. A new native request must identify its own destination. Reject incompatible explicit target-grid options before any output is created. Check how [defaults](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/configs/default.yaml#L18-L67) are applied so inherited settings do not accidentally initialise a regridder.
+
+### What earns a new abstraction?
+
+The first shared operation is source inspection. The first new scientific operation is resolving a point on a given grid. Both can start as functions with explicit inputs. Introduce a type only when two consumers would otherwise disagree about a key, unit, validity rule or lifetime. No JRT dependency, second configuration system or general operator registry is needed for the pilot.
+
+**Configuration may choose execution details** such as chunking, concurrency and backend. Any change to source eligibility, location selection, quality policy, units or weighting belongs in the product definition and its provenance.
+
+## 9. Apply the framework beyond storage
+
+**Can a scientist compute a band difference without creating a Zarr store?** Use this as a design check for the wider library. It exercises the reader, catalogue, navigation and recipe boundaries with a quantity that the native conversion never computes.
+
+### Worked example · a two-band difference
+
+At (638, 2545) in G16-20240628-18 the packed values are 2861 and 2734. Each band has its own scale and offset. Decode them separately to obtain 265.43796 K and 260.21927 K. Both quality codes are 0. Their difference is 5.21869 K.
+
+`ΔT(s, i, j) = C13(s, i, j) − C15(s, i, j)     [K]`
+
+| Responsibility | What the operation needs | What can change independently |
+|---|---|---|
+| Inspect | Prove the bands exist, have compatible units and share a scan and grid. | Catalogue location and discovery order |
+| Bind and select | Resolve the point once. Read each value, mask and flag at the same address. | NetCDF or native Zarr, chunk layout and cache |
+| Compute | Decode each band once. Subtract in kelvin only where both are eligible. | Reader, destination and execution backend |
+| Return or persist | Supply a result with its source key, actual centre, units, validity and recipe definition. | A single answer, a series or a stored field |
+
+### A test that distinguishes two execution orders
+
+Read row 681, columns 4501 and 4502 in that file. C13 reads 240.85663 K and 238.45993 K, both with flag 0. C15 reads 235.20374 K at 4501 and is missing at 4502 with flag 3.
+
+A mean of paired differences uses only column 4501 and gives **5.65289 K**. Subtracting means over each band’s available values gives **4.45454 K**. The sets of eligible pixels differ. A rewrite may interchange these operations only if it preserves the requested population and weights.
+
+**For each refactor proposal**, record the request, required evidence, output key, preserved meaning, permitted change, smallest counterexample and responsible decision-maker. Apply this review to a real caller before adding a shared abstraction. Check PAIR-01 separately from native storage.
+
+## 10. Sequence the refactor by what can be proved
+
+**Use real archive data for every scientific acceptance claim.** Real windows make small tests repeatable. Full sources are required for round trips. A missing input blocks its case. Controlled faults and synthetic arithmetic are supplementary.
+
+| Stage | Required evidence | Scope boundary |
+|---|---|---|
+| Baseline | Record revision and local changes. Characterise a legacy reader, a partial append and a mixed quality flag. | No writes to a live destination. |
+| M01 · One scan | Verify G16-20240628-18, write 16 CMI and 16 DQF arrays, reopen in plain xarray, check codes and navigation independently. | Keep legacy reads working. Skip the regridder and geographic mesh. |
+| M02 · Six scans | Verify grid and schema grouping, catalogue round trip, conflict handling, interruption and replay. | An incomplete slot never becomes a published observation. |
+| M03 · Queries | Prove the point series and box mask. Inspect transferred ranges and bytes for small reads. | Correct output alone cannot establish efficient access. |
+| M04 · Throughput | Compare matched 24-hour runs and then 168 consecutive hours including a slow interval, day and night. | Require real backend evidence before forecasting archive cost. |
+| Derived product | Resolve categorical rules, invalid contributors, same-shape grids and cached weights. Reproduce a labelled derived output. | Keep historic data available. Choose any replacement policy explicitly. |
+
+### Measure before tuning
+
+The six reference files use 226 × 226 NetCDF chunks. A candidate 452 × 452 inner chunk covers four source chunks and fits 12 times on each 5,424-pixel axis. Test one spatial shard per timestamp and field. Compare the same inputs, semantics, worker count and backend while changing one factor.
+
+Measure end-to-end wall time through finalisation per committed observation. Report the local and authorised S3-compatible results separately. The prior target is 60 seconds, with a sustained mean at most 120 seconds. Compare the first and last day’s median and p95, memory, open handles, retries, requests and bytes. The earlier regridded pilot and six source checks cannot establish native throughput.
+
+## 11. What requires a decision
+
+**The first review can settle the product boundary while leaving production cutover open.** The table separates a proposed starting choice from evidence that could change it.
+
+| Decision | Starting recommendation | Revisit when |
+|---|---|---|
+| What must round-trip? | Preserve native science fields, masks, geometry, source time, bounds, definitions and declared provenance. Retain originals. | A downstream user needs other header attributes, variables or exact file reconstruction. |
+| How should conflicting revisions be handled? | Flag the conflict. Keep completed generations intact. | The owner selects an explicit precedence or version-retention rule. |
+| What is a point value? | Select the nearest native centre on each scan axis and return its actual location. | A user needs geodesic distance, interpolation, footprint overlap or a different tie rule. |
+| How do we report derived quality? | Test the documented mixed rule separately from current outputs. | A reviewed policy defines valid support, direct hits, missing inputs and historical comparability. |
+| When can consumers switch? | Pilot a separate destination and compare independent reads. | Recovery, reader compatibility and real workload evidence pass. Retain a rollback path. |
+
+### Accepted decisions · 29 December 2026
+
+The researcher accepted the architectural review on the version2 checkout at a002273 and delegated implementation beginning with the baseline and M01. The researcher retains scientific, evaluation and release authority.
+
+| Issue and alternative | Decision and consequence | Enforcing cases |
+|---|---|---|
+| Native preservation versus geographic interpolation | Offer explicit one-source native conversion to a separate destination. Preserve signed CMI and DQF codes, missingness, calibration, coordinate references, geometry, source times, bounds and provenance. Keep originals. Existing geographic calls retain their meaning. | READ, STORE, MEANING, COORDINATES, LEGACY |
+| Identification by path or time | Keep candidate locations, source revisions and selection distinct. Record source evidence, flag conflicts before writing and preserve alternatives. Report temporal inconsistencies without substituting filename time. Use stable revision keys for metrics. | CATALOG, GROUP, SERIES |
+| Whole-scan rejection for optional metrics or limited support | Record inspection issues separately from eligibility. Preserve available measurements. A missing optional count remains missing. Size and duration alone cannot decide eligibility. | CATALOG, DOMAIN |
+| Native centre versus interpolation | Check visibility and coverage before choosing the nearest centre on each native scan axis. Return the actual centre, address and original quality. Report an ambiguous tie until a tie-break policy is chosen. | POINT, SERIES, DOMAIN |
+| Positional appends and fill-based restart | Use planned locations, verified completion independent of science values and a separate publication decision. Protect previous generations and require zero rewrites on completed-source replay. | GROUP, RESUME, PUBLISH |
+| Replacing historical derived quality | Characterise existing behaviour. Require a versioned, researcher-approved contributor policy before changing geographic outputs. Preserve contributors and method for summaries and differences. | GRID-01, DQF-01, DQF-02, EQUIV-01, PAIR-01, STAT-01 |
+
+Open decisions include precedence among competing hourly observations, treatment of anomalous time in chronological products, exact tie breaking, partial-field reuse on restart, derived quality rules and production cutover. M01 is a single-source local pilot. It does not decide these questions.
+
+### Evidence and provenance
+
+This design applies sections 3–6, 9–10, 14–15 and 20 of the JRT mathematical framework to GOESDataBuilder. The general abstractions guide the tests. The library remains independently usable. The 28 December native Zarr plan and review supply the M01–M04 scope and reference observations.
+
+The six reference scans are from the [GOES-16 ABI-L2-MCMIPF catalogue](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/GOES16/ABI-L2-MCMIPF/catalog.html). The query point is in Toronto, Ontario, Canada. The sparse sample does not establish archive gaps. The handoff includes a manifest, real windows and verification records.
+
+### Technical references
+
+[NOAA fixed-grid navigation](https://www.star.nesdis.noaa.gov/atmospheric-composition-training/satellite_data_goes_imager_projection.php) · [CF 1.13, section 3.5 on flags](https://cfconventions.org/Data/cf-conventions/cf-conventions-1.13/cf-conventions.html#flags) · [xarray decoding and masking](https://docs.xarray.dev/en/stable/generated/xarray.open_zarr.html) · [Zarr sharding](https://zarr.readthedocs.io/en/stable/user-guide/performance/#sharding).
+
+**First review.** Trace one source to a native address and a derived result. Agree on what is preserved and what is recomputed. The plan links each stage to the 25 proposed software checks.
+
+## 12. Separate properties, statistics and methods
+
+**Which part of an answer belongs to the source, and which part did the researcher choose?** The [JRT v3-layer0 handoff](https://github.com/mickyals/jax_research_template/blob/f002e8afb38f4d338c5c6faabf2b871e26eba86c/docs/build-map.md#current-handoff) at f002e8a asks this before M08g. One real scan makes the distinction testable in GOESDataBuilder.
+
+### One C13 reading, three responsibilities
+
+| Role | Example from 28 June 2024 at 18:05 UTC | What a change must preserve |
+|---|---|---|
+| Declared property | C13 is brightness temperature in kelvin. The grid, packing and flag meanings are source declarations. | A crop can change the observed maximum. It cannot redefine the field. |
+| Computed statistic | The mean of the 15 eligible centres is 262.459511 K with equal pixel weights. | Record the source revision, support, retained coordinates, weights, method and units. |
+| Selected transformation | Subtract that same-scan mean from the native C13 value at (638, 2545). | Record what supplied the reference and when it may be reused. A departure is a derived value. |
+
+`265.43795776 K − 262.45951131 K = 2.97844645 K`
+
+The box includes centres between 43.60° and 43.70° N and between 79.45° and 79.30° W, inclusive. The downloaded 5 × 7 window includes a one-pixel border. Averaging all 35 pixels gives 261.729681 K. Check the selected keys as well as the result.
+
+### When a statistic becomes data
+
+A saved mean can be an ordinary observation keyed by scan, field, region and method. Give it a value space, units and provenance. A supplied constant, an estimate fitted on permitted scans and an externally bound climatology can coincide numerically. Only their documented origins tell a future reader where each may be used.
+
+### What was checked
+
+All six original NetCDF files matched the earlier SHA-256 digests. The 1,338 packed codes read from the archive windows matched direct file reads. These comparisons establish reference values for the software tests.
+
+**Handoff.** Follow the [JRT design discussion](https://github.com/mickyals/jax_research_template/blob/f002e8afb38f4d338c5c6faabf2b871e26eba86c/docs/jrt-v3-design.md#consolidation-before-m08g) as a review method. The GOES plan keeps implementation independent. Of 223 real pixel addresses, 98 lie inside the six boxes. No scientific policy for production follows automatically from this example.

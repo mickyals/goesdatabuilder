@@ -6,9 +6,10 @@ to CF-compliant Zarr stores with full metadata management and regridding capabil
 
 from .data.goes.multicloud import GOESMultiCloudObservation
 from .data.goes.multicloudcatalog import GOESMetadataCatalog
+from .data.goes.native import read_native_point
 from .pipelines.goesmulticloudpipeline import GOESPipelineOrchestrator
-from .regrid.geostationary import GeostationaryRegridder
 from .store.datasets import GOESZarrStore
+from .store.datasets.native import build_native
 from .utils.config import ConfigError, get_config, set_config
 
 __version__ = "1.0.0"
@@ -20,6 +21,8 @@ __url__ = "https://github.com/mickyals/goesdatabuilder"
 
 __all__ = [
     # Core classes
+    "build_native",
+    "read_native_point",
     "GOESMultiCloudObservation",
     "GOESMetadataCatalog",
     "GOESPipelineOrchestrator",
@@ -37,3 +40,12 @@ __all__ = [
     "__description__",
     "__url__",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """Keep the geographic implementation optional during native ingestion."""
+    if name == "GeostationaryRegridder":
+        from .regrid.geostationary import GeostationaryRegridder
+
+        return GeostationaryRegridder
+    raise AttributeError(name)

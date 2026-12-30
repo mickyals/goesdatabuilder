@@ -7,7 +7,7 @@ only metadata without loading full data arrays, making it suitable for processin
 
 The module implements a complete workflow for:
 - File validation using GOES naming conventions and structural requirements
-- Parallel and sequential file scanning with progress tracking
+- Sequential file scanning with progress tracking
 - Metadata extraction from global attributes, band statistics, and data quality metrics
 - CSV-based persistence for incremental catalog building and loading
 - Query interface for filtering by time ranges, platforms, and orbital slots
@@ -17,6 +17,8 @@ Author: GOES Data Builder Team
 Version: 1.0.1
 """
 
+import hashlib
+import json
 import logging
 from collections.abc import Iterable
 from datetime import datetime
@@ -29,12 +31,47 @@ import pandas as pd
 import xarray as xr
 from tqdm import tqdm
 
-from goesdatabuilder.utils.config import ConfigDefault, ConfigError, ConfigMixin
+from goesdatabuilder.utils.config import ConfigDefault, ConfigError, ConfigMixin, get_config
 
 from . import multicloudconstants
 
-# Configure module logger for metadata catalog operations
 logger = logging.getLogger(__name__)
+
+CF_LINKS = ("coordinates", "bounds", "grid_mapping", "ancillary_variables")
+_TIME_COLUMNS = (
+    "time_coverage_start",
+    "time_coverage_end",
+    "date_created",
+    "time",
+    "time_bounds_start",
+    "time_bounds_end",
+)
+_TABLES = {
+    "observations.csv": "_observations",
+    "band_statistics.csv": "_band_statistics",
+    "global_data_quality.csv": "_data_quality",
+    "validation_errors.csv": "_validation_errors",
+}
+_REVISION = ("observation_id", "dataset_name", "source_sha256")
+
+
+def validate_references(ds: xr.Dataset) -> None:
+    """Resolve the ABI variable references in a packed or CF-decoded source."""
+    for name, var in ds.variables.items():
+        for key in CF_LINKS:
+            # xarray moves decoded coordinate references into the encoding.
+            for ref in var.attrs.get(key, var.encoding.get(key, "")).split():
+                if ref not in ds.variables:
+                    raise ValueError(f"{name} has a dangling {key} reference to {ref}")
+        if name.startswith("CMI_C") and "ancillary_variables" in var.attrs:
+            expected = f"DQF_{name[-3:]}"
+            if expected not in var.attrs["ancillary_variables"].split():
+                raise ValueError(f"{name} must reference its own quality field {expected}")
+
+
+def _catalog_dir(output_dir: str | PathLike | None) -> Path:
+    """Resolve class method defaults without requiring a catalog instance."""
+    return Path(get_config()["catalog"]["output_dir"] if output_dir is None else output_dir)
 
 
 class GOESMetadataCatalog(ConfigMixin):
@@ -44,12 +81,12 @@ class GOESMetadataCatalog(ConfigMixin):
     Lightweight -- opens files only for attrs, not full arrays.
 
     Usage:
-        catalog = GOESMetadataCatalog(output_dir='./catalog')
+        catalog = GOESMetadataCatalog()
         catalog.scan_files(glob.glob('/data/GOES18/**/*.nc'))
-        catalog.to_csv()
+        catalog.to_csv('./catalog')
 
         # Later, query the catalog
-        df = catalog.load_observations()
+        df = GOESMetadataCatalog.from_csv('./catalog').observations
         g18_files = df[df['platform_id'] == 'G18']
     """
 
@@ -60,9 +97,6 @@ class GOESMetadataCatalog(ConfigMixin):
     def __init__(self) -> None:
         """
         Initialize the GOES metadata catalog.
-
-        Args:
-            output_dir: Directory path where CSV catalog files will be stored
 
         Creates:
             - Empty DataFrames for observations, band statistics, data quality, and validation errors
@@ -81,12 +115,19 @@ class GOESMetadataCatalog(ConfigMixin):
     # SCANNING
     ############################################################################################
 
-    def scan_file(self, file_path: str | PathLike, engine: str = ConfigDefault("data_access", "engine")) -> dict | None:
+    def scan_file(
+        self,
+        file_path: str | PathLike,
+        engine: str = ConfigDefault("data_access", "engine"),
+        *,
+        hash_source: bool = False,
+    ) -> dict | None:
         """
         Scan a single GOES file and extract metadata.
 
         Args:
             file_path: Path to the GOES NetCDF file to scan
+            hash_source: Also read the file bytes once for SHA-256 revision evidence.
 
         Returns
         -------
@@ -94,6 +135,7 @@ class GOESMetadataCatalog(ConfigMixin):
             - 'global_attrs': Observation-level metadata
             - 'band_statistics': List of band-specific statistics
             - 'data_quality': Data quality metrics
+            - 'issues': Missing optional counts and temporal inconsistencies
             Returns None if validation fails or file cannot be processed
 
         Process:
@@ -115,45 +157,64 @@ class GOESMetadataCatalog(ConfigMixin):
             return None
 
         try:
-            # Open without loading data arrays
+            before = file_path.stat()
+            digest = None
+            if hash_source:
+                with file_path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
             with xr.open_dataset(file_path, engine=engine, chunks=None) as ds:
-                # Extract metadata
-                global_attrs = self._extract_global_attrs(ds)
-
-                # Validate orbital consistency
-                is_valid, error_msg = self._validate_orbital_consistency(global_attrs)
-                if not is_valid:
-                    self._log_validation_error(file_path, error_msg)
-                    return None
-
-                # Add file path and size
-                global_attrs["file_path"] = str(file_path.absolute())
-                global_attrs["file_size_mb"] = file_path.stat().st_size / (1024**2)
-
-                # Extract band statistics and data quality
-                band_stats = self._extract_band_statistics(ds)
-                data_quality = self._extract_data_quality(ds)
-
-                # Combine all metadata
-                metadata = {
-                    "global_attrs": global_attrs,
-                    "band_statistics": band_stats,
-                    "data_quality": data_quality,
-                }
-
-                return metadata
+                metadata = self.inspect_dataset(ds, source_sha256=digest)
+            after = file_path.stat()
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                raise ValueError("Source changed during inspection")
+            metadata["global_attrs"].update(
+                file_path=str(file_path.absolute()), file_size_mb=before.st_size / (1024**2)
+            )
+            return metadata
 
         except Exception as e:
             error_msg = f"Failed to extract metadata: {str(e)}"
             self._log_validation_error(file_path, error_msg)
             return None
 
-    def scan_files(self, file_paths: Iterable[str, PathLike]) -> "GOESMetadataCatalog":
+    def inspect_dataset(self, ds: xr.Dataset, *, source_sha256: str | None = None) -> dict:
+        """Inspect a decoded, caller-owned source and any independently measured digest.
+
+        Keep reported issues separate from invalid source identities and broken
+        references. The latter cannot safely bind the measurements to a scan.
+        """
+        attrs = self._extract_global_attrs(ds)
+        if not attrs.get("observation_id") or not attrs.get("dataset_name"):
+            raise ValueError("Missing observation ID or source dataset name")
+        valid, message = self._validate_orbital_consistency(attrs)
+        if not valid:
+            raise ValueError(message)
+        validate_references(ds)
+        attrs["source_sha256"] = source_sha256
+        revision = {name: attrs[name] for name in _REVISION}
+        bands = self._extract_band_statistics(ds)
+        issues = [f"Missing outlier count for C{b['band']:02d}" for b in bands if b["outlier_count"] is None]
+        for prefix, label in (("time_coverage", "scan"), ("time_bounds", "coordinate")):
+            start, end = attrs[f"{prefix}_start"], attrs[f"{prefix}_end"]
+            if pd.isna(start) or pd.isna(end) or start >= end:
+                issues.append(f"Missing or non-increasing {label} bounds")
+            if pd.isna(attrs["time"]) or not start <= attrs["time"] <= end:
+                issues.append(f"Missing observation time or time outside {label} bounds")
+        attrs["inspection_issues"] = json.dumps(issues)
+        return {
+            "global_attrs": attrs,
+            "band_statistics": [revision | band for band in bands],
+            "data_quality": revision | self._extract_data_quality(ds),
+            "issues": issues,
+        }
+
+    def scan_files(self, file_paths: Iterable[str, PathLike], *, hash_sources: bool = False) -> "GOESMetadataCatalog":
         """
         Scan multiple GOES files and build the catalog.
 
         Args:
             file_paths: List of file paths to scan
+            hash_sources: Measure the content digest for every file.
 
         Returns
         -------
@@ -170,6 +231,8 @@ class GOESMetadataCatalog(ConfigMixin):
             - Uses single DataFrame concatenation at the end for efficiency
             - Shows real-time progress with valid/invalid counts
         """
+        if not self._observations.empty and "source_sha256" not in self._observations:
+            raise ValueError("Keep the legacy catalog separate and scan into a new catalog")
         file_paths = [Path(f) for f in file_paths]
         logger.info(f"Scanning {len(file_paths)} files...")
 
@@ -180,7 +243,7 @@ class GOESMetadataCatalog(ConfigMixin):
         with tqdm(total=len(file_paths), desc="Scanning files") as pbar:
             for file_path in file_paths:
                 try:
-                    metadata = self.scan_file(file_path)
+                    metadata = self.scan_file(file_path, hash_source=hash_sources)
 
                     if metadata:
                         observations.append(metadata["global_attrs"])
@@ -188,7 +251,7 @@ class GOESMetadataCatalog(ConfigMixin):
                         data_quality_list.append(metadata["data_quality"])
 
                 except Exception as e:
-                    logger.warning(f"Unexpected error scanning {file_path}: {e}")
+                    self._log_validation_error(file_path, str(e))
 
                 pbar.update(1)
                 pbar.set_postfix(
@@ -198,31 +261,23 @@ class GOESMetadataCatalog(ConfigMixin):
         # Single concat at end for each dataframe
         if observations:
             new_obs_df = pd.DataFrame(observations)
-
-            for col in ["time_coverage_start", "time_coverage_end", "date_created"]:
-                if col in new_obs_df.columns:
-                    new_obs_df[col] = pd.to_datetime(new_obs_df[col])
-
-            self._observations = pd.concat([self._observations, new_obs_df], ignore_index=True)
-
-        if band_stats_list:
             new_stats_df = pd.DataFrame(band_stats_list)
-            self._band_statistics = pd.concat([self._band_statistics, new_stats_df], ignore_index=True)
-
-        if data_quality_list:
+            new_stats_df["outlier_count"] = new_stats_df["outlier_count"].astype("Int64")
             new_dq_df = pd.DataFrame(data_quality_list)
+            for frame in (new_obs_df, new_stats_df, new_dq_df):
+                frame["source_sha256"] = frame["source_sha256"].astype("str")
+            self._observations = pd.concat([self._observations, new_obs_df], ignore_index=True)
+            self._band_statistics = pd.concat([self._band_statistics, new_stats_df], ignore_index=True)
             self._data_quality = pd.concat([self._data_quality, new_dq_df], ignore_index=True)
 
-        if self._pending_errors:
-            new_errors_df = pd.DataFrame(self._pending_errors)
-            self._validation_errors = pd.concat([self._validation_errors, new_errors_df], ignore_index=True)
-            self._pending_errors = []
-
+        self._flush_errors()
         logger.info(f"Scan complete: {len(observations)} valid files, {len(self._validation_errors)} errors")
 
         return self
 
-    def scan_directory(self, directory: str | PathLike, pattern: str = "**/*.nc") -> "GOESMetadataCatalog":
+    def scan_directory(
+        self, directory: str | PathLike, pattern: str = "**/*.nc", *, hash_sources: bool = False
+    ) -> "GOESMetadataCatalog":
         """
         Scan all GOES files in a directory matching a pattern.
 
@@ -261,7 +316,7 @@ class GOESMetadataCatalog(ConfigMixin):
         logger.info(f"Found {len(file_paths)} files in {directory}")
 
         # Scan the files
-        return self.scan_files(file_paths)
+        return self.scan_files(file_paths, hash_sources=hash_sources)
 
     ############################################################################################
     # VALIDATION
@@ -290,7 +345,7 @@ class GOESMetadataCatalog(ConfigMixin):
             return False, "File not found"
 
         # Check naming pattern
-        match = multicloudconstants.GOES_FILENAME_PATTERN.match(file_path.name)
+        match = multicloudconstants.GOES_FILENAME_PATTERN.fullmatch(file_path.name)
         if not match:
             return False, f"Invalid GOES filename pattern: {file_path.name}"
 
@@ -335,6 +390,12 @@ class GOESMetadataCatalog(ConfigMixin):
 
         return True, None
 
+    def _flush_errors(self) -> None:
+        if self._pending_errors:
+            new_errors_df = pd.DataFrame(self._pending_errors)
+            self._validation_errors = pd.concat([self._validation_errors, new_errors_df], ignore_index=True)
+            self._pending_errors = []
+
     def _log_validation_error(self, file_path: Path, error_msg: str) -> None:
         """
         Record a validation error for later processing.
@@ -378,8 +439,7 @@ class GOESMetadataCatalog(ConfigMixin):
             - Handles datetime conversion with error handling
 
         Note:
-            Only extracts attributes defined in the PROMOTED_ATTRS mapping
-            to ensure consistent catalog schema.
+            Global coverage times and decoded coordinate bounds are distinct.
         """
         metadata = {}
 
@@ -393,20 +453,21 @@ class GOESMetadataCatalog(ConfigMixin):
                     value = value.item() if value.size == 1 else str(value)
                 metadata[target_name] = value
 
-        # Extract time coordinate if available
-        if "t" in ds.coords:
-            try:
-                time_val = ds.coords["t"].values
-                if isinstance(time_val, np.ndarray) and time_val.size == 1:
-                    time_val = time_val.item()
-                if isinstance(time_val, (np.datetime64, np.timedelta64)) and not np.isnat(time_val):
-                    metadata["time"] = pd.Timestamp(time_val)
-                else:
-                    metadata["time"] = pd.Timestamp(time_val)  # Try pandas for other and if it fails, exception
-            except Exception as e:
-                logger.warning(f"Invalid 't' coordinate: {e}")
-                metadata["time"] = None
-
+        # Global coverage strings are rounded separately from the coordinate bounds.
+        for key in ("time_coverage_start", "time_coverage_end", "date_created"):
+            metadata[key] = pd.to_datetime(metadata.get(key, pd.NaT), format="ISO8601", errors="coerce", utc=True)
+        metadata["time"] = metadata["time_bounds_start"] = metadata["time_bounds_end"] = pd.NaT
+        if "t" in ds:
+            time = ds["t"]
+            if time.ndim or time.dtype.kind != "M":
+                raise ValueError("Expected one CF-decoded observation time")
+            metadata["time"] = pd.Timestamp(time.values[()], tz="UTC")
+            name = time.attrs.get("bounds", time.encoding.get("bounds"))
+            if name:
+                bounds = ds[name]
+                if bounds.shape != (2,) or bounds.dtype.kind != "M":
+                    raise ValueError("Expected two CF-decoded scan bounds")
+                metadata["time_bounds_start"], metadata["time_bounds_end"] = pd.to_datetime(bounds.values, utc=True)
         return metadata
 
     def _extract_band_statistics(self, ds: xr.Dataset) -> list[dict]:
@@ -421,7 +482,7 @@ class GOESMetadataCatalog(ConfigMixin):
             List of 16 dictionaries, one per band (C01-C16)
 
         For each band, extracts:
-            - Observation ID and band number
+            - Band number
             - Reflectance statistics (bands 1-6): min, max, mean, std_dev
             - Brightness temperature statistics (bands 7-16): min, max, mean, std_dev
             - Outlier pixel count
@@ -432,13 +493,12 @@ class GOESMetadataCatalog(ConfigMixin):
             Bands 7-16 are emissive infrared channels
         """
         band_stats = []
-        observation_id = ds.attrs.get("id", "unknown")
 
         for band in range(1, 17):
             band_str = f"C{band:02d}"
 
             stats = {
-                "observation_id": observation_id,
+                "outlier_count": None,
                 "band": band,
             }
 
@@ -463,8 +523,8 @@ class GOESMetadataCatalog(ConfigMixin):
             # Outlier count (all bands)
             outlier_var = f"outlier_pixel_count_{band_str}"
             if outlier_var in ds:
-                value = ds[outlier_var].values
-                stats["outlier_count"] = int(value) if np.isscalar(value) else int(value.item())
+                value = ds[outlier_var].values.item()
+                stats["outlier_count"] = None if pd.isna(value) else int(value)
 
             # Check if CMI exists for this band
             cmi_var = f"CMI_{band_str}"
@@ -508,162 +568,85 @@ class GOESMetadataCatalog(ConfigMixin):
     ############################################################################################
 
     @classmethod
-    def files_from_csv(cls, output_dir: str | PathLike = ConfigDefault("catalog", "output_dir")) -> list[str]:
-        """Return a list of file_paths from this catalog."""
-        return pd.read_csv(output_dir / "observations.csv", usecols=["file_path"])["file_path"].to_list()
+    def files_from_csv(cls, output_dir: str | PathLike | None = None) -> list[str]:
+        """Read only the paths required for observation discovery."""
+        path = _catalog_dir(output_dir) / "observations.csv"
+        return pd.read_csv(path, usecols=["file_path"])["file_path"].to_list()
 
     @classmethod
-    def csv_exists(
-        cls, output_dir: str | PathLike = ConfigDefault("catalog", "output_dir"), all_files: bool = False
-    ) -> bool:
-        """
-        Return True if csv files exist that contain catalog information.
-
-        If all_files is False then only the observations.csv file will be checked.
-        """
-        output_dir = Path(output_dir)
-        if all_files:
-            to_check = ["observations.csv"]
-        else:
-            to_check = ["observations.csv", "band_statistics.csv", "global_data_quality.csv", "validation_errors.csv"]
-        return all((output_dir / c).exists() for c in to_check)
+    def csv_exists(cls, output_dir: str | PathLike | None = None, all_files: bool = False) -> bool:
+        """Discover observations by default. Request all four physical tables explicitly."""
+        root = _catalog_dir(output_dir)
+        names = _TABLES if all_files else ("observations.csv",)
+        return all((root / name).is_file() for name in names)
 
     def to_csv(self, output_dir: str | PathLike = ConfigDefault("catalog", "output_dir")) -> None:
-        """
-        Save catalog data to CSV files in the output directory.
-
-        Creates four CSV files:
-        - observations.csv: Observation-level metadata
-        - band_statistics.csv: Per-band statistical data
-        - global_data_quality.csv: Data quality metrics
-        - validation_errors.csv: Files that failed validation
-
-        Only writes files that contain data. Empty DataFrames are skipped.
-        Logs the number of records written to each file.
-        """
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        if not self._observations.empty:
-            obs_path = output_dir / "observations.csv"
-            self._observations.to_csv(obs_path, index=False)
-            logger.info(f"Wrote {len(self._observations)} observations to {obs_path}")
-
-        if not self._band_statistics.empty:
-            stats_path = output_dir / "band_statistics.csv"
-            self._band_statistics.to_csv(stats_path, index=False)
-            logger.info(f"Wrote {len(self._band_statistics)} band statistics to {stats_path}")
-
-        if not self._data_quality.empty:
-            data_quality_path = output_dir / "global_data_quality.csv"
-            self._data_quality.to_csv(data_quality_path, index=False)
-            logger.info(f"Wrote {len(self._data_quality)} data quality to {data_quality_path}")
-
-        if not self._validation_errors.empty:
-            errors_path = output_dir / "validation_errors.csv"
-            self._validation_errors.to_csv(errors_path, index=False)
-            logger.info(f"Wrote {len(self._validation_errors)} validation errors to {errors_path}")
-
-    @classmethod
-    def from_csv(cls, output_dir: str | PathLike = ConfigDefault("catalog", "output_dir")) -> "GOESMetadataCatalog":
-        """
-        Load catalog data from existing CSV files.
-
-        Returns
-        -------
-            Self (for method chaining)
-
-        Process:
-            - Reads all four CSV files if they exist
-            - Converts time columns to datetime objects
-            - Populates internal DataFrames with loaded data
-            - Logs the number of records loaded from each file
-
-        Note:
-            Missing CSV files are silently skipped, allowing partial
-            catalog loading. Time columns are automatically converted
-            to ensure proper datetime handling.
-        """
-        catalog = cls()
-        obs_path = output_dir / "observations.csv"
-        if obs_path.exists():
-            catalog._observations = pd.read_csv(obs_path)
-
-            # Convert time columns
-            for col in ["time_coverage_start", "time_coverage_end", "date_created", "time"]:
-                if col in catalog._observations.columns:
-                    catalog._observations[col] = pd.to_datetime(catalog._observations[col], format="ISO8601")
-
-            logger.info(f"Loaded {len(catalog._observations)} observations from {obs_path}")
-
-        stats_path = output_dir / "band_statistics.csv"
-        if stats_path.exists():
-            catalog._band_statistics = pd.read_csv(stats_path)
-            logger.info(f"Loaded {len(catalog._band_statistics)} band statistics from {stats_path}")
-
-        data_quality_path = output_dir / "global_data_quality.csv"
-        if data_quality_path.exists():
-            catalog._data_quality = pd.read_csv(data_quality_path)
-            logger.info(f"Loaded {len(catalog._data_quality)} data quality from {data_quality_path}")
-
-        errors_path = output_dir / "validation_errors.csv"
-        if errors_path.exists():
-            catalog._validation_errors = pd.read_csv(errors_path)
-            if "timestamp" in catalog._validation_errors.columns:
-                catalog._validation_errors["timestamp"] = pd.to_datetime(catalog._validation_errors["timestamp"])
-            logger.info(f"Loaded {len(catalog._validation_errors)} validation errors from {errors_path}")
-
-        return catalog
+        """Write a catalog snapshot. Omit an empty error table on first export."""
+        self._write_csv(Path(output_dir), append=False)
 
     def append_to_csv(self, output_dir: str | PathLike = ConfigDefault("catalog", "output_dir")) -> None:
-        """
-        Append new records to existing CSV files for incremental updates.
+        """Check every affected header before appending any rows."""
+        self._write_csv(Path(output_dir), append=True)
 
-        Process:
-            - Validates column compatibility with existing CSVs
-            - Reorders columns to match existing schema
-            - Appends data without headers to existing files
-            - Creates new files if they don't exist
+    def _write_csv(self, root: Path, *, append: bool) -> None:
+        self._flush_errors()
+        root.mkdir(parents=True, exist_ok=True)
+        pending = {}
+        for filename, attr in _TABLES.items():
+            frame = getattr(self, attr)
+            path = root / filename
+            exists = path.is_file() and path.stat().st_size > 0
+            if frame.empty:
+                if exists and not append and attr == "_validation_errors":
+                    # Do not carry errors from an earlier snapshot into a clean one.
+                    pending[path] = pd.read_csv(path, nrows=0), False
+                continue
+            if exists:
+                columns = pd.read_csv(path, nrows=0).columns
+                if ("source_sha256" in columns) != ("source_sha256" in frame):
+                    raise ValueError(f"Cannot mix legacy and revision-keyed {filename}. Choose a new directory")
+                if append:
+                    if set(columns) != set(frame.columns):
+                        raise ValueError(f"Column mismatch in {filename}")
+                    frame = frame[columns]
+            pending[path] = frame, append and exists
+        for path, (frame, extend) in pending.items():
+            frame.to_csv(path, mode="a" if extend else "w", header=not extend, index=False)
+            logger.info("Wrote %d rows to %s", len(frame), path)
 
-        Raises
-        ------
-            ValueError: If column schema mismatch between new and existing data
-
-        Use case:
-            Ideal for incremental catalog building when scanning
-            new files without rewriting entire catalog.
-        """
-
-        def _append_df_to_csv(df: pd.DataFrame, csv_path: Path, df_name: str) -> None:
-            """Append a dataframe to existing CSV or create new one."""
-            if df.empty:
-                return
-
-            if csv_path.exists():
-                # Read existing columns (just header, no data)
-                existing_cols = pd.read_csv(csv_path, nrows=0).columns.tolist()
-                new_cols = df.columns.tolist()
-
-                # Check column match
-                if set(existing_cols) != set(new_cols):
-                    raise ValueError(f"Column mismatch in {df_name}. Existing: {existing_cols}, New: {new_cols}")
-
-                # Reorder columns to match existing CSV and append
-                df = df[existing_cols]
-                df.to_csv(csv_path, mode="a", header=False, index=False)
-                logger.info(f"Appended {len(df)} records to {csv_path}")
-            else:
-                # Create new file
-                df.to_csv(csv_path, index=False)
-                logger.info(f"Created {csv_path} with {len(df)} records")
-
-        _append_df_to_csv(self._observations, output_dir / "observations.csv", "observations")
-
-        _append_df_to_csv(self._band_statistics, output_dir / "band_statistics.csv", "band_statistics")
-
-        _append_df_to_csv(self._data_quality, output_dir / "global_data_quality.csv", "data_quality")
-
-        _append_df_to_csv(self._validation_errors, output_dir / "validation_errors.csv", "validation_errors")
+    @classmethod
+    def from_csv(cls, output_dir: str | PathLike | None = None) -> "GOESMetadataCatalog":
+        """Load available tables, retaining legacy quality rows without inferring identities."""
+        root = _catalog_dir(output_dir)
+        catalog = cls()
+        for filename, attr in _TABLES.items():
+            path = root / filename
+            if not path.is_file() or (attr == "_validation_errors" and path.stat().st_size == 0):
+                continue
+            frame = pd.read_csv(path, dtype={"source_sha256": "str", "outlier_count": "Int64"})
+            if attr == "_observations":
+                for key in _TIME_COLUMNS:
+                    if key in frame:
+                        frame[key] = pd.to_datetime(frame[key], format="ISO8601", utc=True)
+            if attr == "_validation_errors" and "timestamp" in frame:
+                frame["timestamp"] = pd.to_datetime(frame["timestamp"], format="ISO8601")
+            setattr(catalog, attr, frame)
+        if any(
+            "source_sha256" in frame
+            for frame in (catalog._observations, catalog._band_statistics, catalog._data_quality)
+        ):
+            if not set(_REVISION).issubset(catalog._observations):
+                raise ValueError("Missing source revision columns in catalog observations")
+            revisions = pd.MultiIndex.from_frame(catalog._observations[list(_REVISION)])
+            for table in (catalog._band_statistics, catalog._data_quality):
+                if table.empty:
+                    continue
+                if not set(_REVISION).issubset(table):
+                    raise ValueError("Missing source revision columns in catalog metrics")
+                keys = pd.MultiIndex.from_frame(table[list(_REVISION)])
+                if not keys.isin(revisions).all():
+                    raise ValueError("Catalog metric references an unknown source revision")
+        return catalog
 
     ############################################################################################
     # QUERY
@@ -717,6 +700,7 @@ class GOESMetadataCatalog(ConfigMixin):
         Note:
             Returns a copy to prevent accidental modification of internal data.
         """
+        self._flush_errors()
         return self._validation_errors.copy()
 
     @property
@@ -751,7 +735,7 @@ class GOESMetadataCatalog(ConfigMixin):
             List of file paths matching the criteria
 
         Filtering:
-            - Uses time_coverage_start for time matching
+            - Uses time_coverage_start for time matching. Naive query bounds mean UTC.
             - Returns empty list if no matches found
             - Can optionally filter by other columns
                 - For example: filters = {"orbital_slot": "GOES-East"} will only match files with the
@@ -765,7 +749,9 @@ class GOESMetadataCatalog(ConfigMixin):
             return []
 
         # Filter by time
-        mask = (self._observations["time_coverage_start"] >= start) & (self._observations["time_coverage_start"] <= end)
+        mask = self._observations["time_coverage_start"].between(
+            pd.to_datetime(start, utc=True), pd.to_datetime(end, utc=True)
+        )
 
         # Filter by other columns
         for key, val in filters.items():
@@ -828,7 +814,7 @@ class GOESMetadataCatalog(ConfigMixin):
             Helpful for debugging file issues and
             identifying problematic data files.
         """
-        return self._validation_errors.copy()
+        return self.validation_errors
 
     ############################################################################################
     # SUMMARY
@@ -853,6 +839,7 @@ class GOESMetadataCatalog(ConfigMixin):
         Use case:
             Ideal for catalog overview and data quality assessment.
         """
+        self._flush_errors()
         summary = {
             "total_scanned": len(self._observations) + len(self._validation_errors),
             "valid_files": len(self._observations),
@@ -899,7 +886,7 @@ class GOESMetadataCatalog(ConfigMixin):
             - Time range of observations (if available)
         """
         n_obs = len(self._observations)
-        n_errors = len(self._validation_errors)
+        n_errors = len(self._validation_errors) + len(self._pending_errors)
 
         parts = [f"observations={n_obs}"]
 

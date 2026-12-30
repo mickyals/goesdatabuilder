@@ -6,6 +6,8 @@ A Python package for processing GOES ABI L2+ Multi-Cloud (MCMIP) data from raw N
 
 GOES Data Builder provides a pipeline for transforming raw geostationary-projected GOES ABI NetCDF files into analysis-ready Zarr stores with CF-compliant metadata, provenance tracking, and quality control. The pipeline handles coordinate transformation from geostationary fixed grid (x/y radians) to regular lat/lon, with extended DQF flags that track interpolation artifacts.
 
+For a single full-disk source, [native conversion](#one-native-scan) preserves the fixed grid and the original quality flags. Choose the geographic pipeline when you need an interpolated latitude/longitude grid.
+
 ### Key Features
 
 - **Pipeline orchestration** with checkpointing, error recovery, retry logic, and data-driven region detection (`GOESPipelineOrchestrator`)
@@ -18,7 +20,7 @@ GOES Data Builder provides a pipeline for transforming raw geostationary-project
 - **Multiple storage backends** via ZarrStoreBuilder: local, memory, zip, fsspec (S3/GCS/Azure), object
 - **Single orbital slot per run** with automatic region detection from loaded data
 
-## Architecture
+## Geographic pipeline architecture
 
 ```
 Raw NetCDF Files
@@ -67,7 +69,7 @@ Each pipeline run processes one orbital slot (GOES-East, GOES-West, etc.) becaus
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.12+
 - Sufficient disk space for data and regridding weight cache
 
 ### Setup
@@ -93,87 +95,65 @@ print("GOES Data Builder installed successfully!")
 
 ## Quick Start
 
+### One native scan
+
+Use a verified local ABI-L2-MCMIPF NetCDF and a **new** local directory outside any existing Zarr store. The example uses [the daylight reference](goesdatabuilder-docs/refactor/REAL-DATA.md). Set `M01_SOURCE` to the cached file and run from the repository root.
+
+```python
+import csv
+import os
+
+import xarray as xr
+
+from goesdatabuilder import build_native, read_native_point
+
+with open("goesdatabuilder-docs/refactor/goes16-point-checks.csv", newline="") as manifest:
+    scan = next(row for row in csv.DictReader(manifest) if row["case_id"] == "G16-20240628-18")
+
+path = build_native(
+    os.environ["M01_SOURCE"],
+    "output/daylight.native.zarr",
+    expected_observation_id=scan["observation_id"],
+    expected_sha256=scan["file_sha256"],
+)
+with xr.open_zarr(path, consolidated=False) as ds:
+    point = read_native_point(ds, 13, latitude=43.65, longitude=-79.38)
+    print(point["status"], point.get("value"), point["units"], point.get("quality"))
+```
+
+This example returns about 265.438 K with DQF 0 at row 638, column 2545. Use the full, decoded dataset for point queries. The reader selects the nearest centre on each projected scan axis and reports the actual centre. Check `status` before using a value. A missing measurement can still have a quality flag. An invisible point, a point outside coverage or an exact tie has no selected measurement.
+
+The root contains one time slot and 32 named fields on `time, y, x`. Open with `decode_cf=False` for signed codes. The `x` and `y` axes contain exact decoded scan angles in radians. Original coordinate codes and their packing attributes are in `packed_x` and `packed_y`. The source ID, original dataset name, content digest and inspection issues are root attributes. Keep the original file. This pilot has no multi-scan append, restart or publication step.
+
+### Catalogue and file discovery
+
+The [catalogue guide](goesdatabuilder-docs/data/goes/multicloudcatalog.md) covers the six verified scans, single-source inspection, revision keys and legacy CSVs. For a new export, choose a fresh directory.
+
+```python
+from goesdatabuilder import GOESMetadataCatalog, GOESMultiCloudObservation
+
+catalog = GOESMetadataCatalog().scan_directory("data/GOES16", hash_sources=True)
+print(catalog.summary())
+if len(catalog):
+    catalog.to_csv("output/catalog")
+    files = GOESMultiCloudObservation.get_nc_files("output/catalog")
+```
+
 ### Pipeline Usage
 
 ```python
-from goesdatabuilder.pipelines import GOESPipelineOrchestrator
+from goesdatabuilder import GOESMetadataCatalog, GOESPipelineOrchestrator
 
-pipeline = GOESPipelineOrchestrator.from_configs(
-    obs_config='./configs/data/goesmulticloudnc.yaml',
-    store_config='./configs/store/goesmulticloudzarr.yaml',
-    pipeline_config='./configs/pipeline/goespipeline.yaml'
-)
-
-# Region is auto-detected from loaded data's orbital_slot
-pipeline.initialize_all(
-    store_path='./output/goes_data.zarr',
-    overwrite=True,
-    use_catalog=True,
-    use_dask_client=False
-)
-
-pipeline.process_all(show_progress=True, continue_on_error=True)
-pipeline.retry_failed()
+catalog = GOESMetadataCatalog.from_csv("output/catalog")
+files = catalog.get_files_for_period(orbital_slot="GOES-East", platform_id="G16")
+pipeline = GOESPipelineOrchestrator(data_access={"file_source": files})
+pipeline.initialize_all(store_path="output/east.zarr", region="GOES-East")
+pipeline.process_all(show_progress=True, continue_on_error=False)
 pipeline.finalize()
 pipeline.print_summary()
 ```
 
-### Multi-Region Processing
-
-Each pipeline run processes one orbital slot. To process multiple regions into the same Zarr store, run once per slot with the appropriate catalog filter:
-
-```yaml
-# pipeline_east.yaml
-catalog:
-  orbital_slot: "GOES-East"
-```
-
-```yaml
-# pipeline_west.yaml
-catalog:
-  orbital_slot: "GOES-West"
-```
-
-```python
-for config in ['pipeline_east.yaml', 'pipeline_west.yaml']:
-    pipeline = GOESPipelineOrchestrator.from_configs(
-        obs_config='configs/data/goesmulticloudnc.yaml',
-        store_config='configs/store/goesmulticloudzarr.yaml',
-        pipeline_config=config,
-    )
-    pipeline.initialize_all(store_path='./output/goes_data.zarr', overwrite=False)
-    pipeline.process_all()
-    pipeline.finalize()
-```
-
-The second run uses `overwrite=False`, preserving the first region while adding the second.
-
-### Step-by-Step
-
-```python
-from goesdatabuilder.pipelines import GOESPipelineOrchestrator
-
-pipeline = GOESPipelineOrchestrator(
-    obs_config='./configs/data/goesmulticloudnc.yaml',
-    store_config='./configs/store/goesmulticloudzarr.yaml'
-)
-
-catalog = pipeline.initialize_catalog()
-observation = pipeline.initialize_observation()
-regridder = pipeline.initialize_regridder()
-store = pipeline.initialize_store('./output/goes.zarr')
-
-pipeline.process_time_range(
-    start_time='2024-01-01T00:00:00',
-    end_time='2024-01-01T23:59:59',
-    show_progress=True
-)
-
-if pipeline.failed_count > 0:
-    pipeline.retry_failed()
-
-pipeline.finalize()
-```
+Use a compatible source grid and one orbital slot per geographic run. Select the files before initializing the pipeline. For separate control over initialization, call `initialize_observation()`, `initialize_regridder()` and `initialize_store(...)` in that order.
 
 ### Individual Components
 
@@ -393,16 +373,11 @@ If you see `ValueError: chunk_shape needs to be divisible by shard's inner chunk
 
 ### Mixed Orbital Slots
 
-If `initialize_observation` raises a `ConfigError` about the observed orbital slot not matching configured regions, your file list contains data from multiple satellites. Filter by orbital slot in the pipeline config:
-
-```yaml
-catalog:
-  orbital_slot: "GOES-East"
-```
+Filter the file list by orbital slot before passing it to the pipeline. A platform may occupy different slots over time.
 
 ### File Discovery
 
-Rebuild the catalog with `pipeline.initialize_catalog(force_rebuild=True)`. Verify file counts via `len(catalog.observations)`.
+Check `GOESMetadataCatalog.csv_exists(directory)` and inspect the paths returned by `GOESMetadataCatalog.files_from_csv(directory)`. A clean catalogue can omit `validation_errors.csv`.
 
 ### Error Recovery
 

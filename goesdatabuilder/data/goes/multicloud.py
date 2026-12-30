@@ -130,7 +130,7 @@ class GOESMultiCloudObservation(ConfigMixin):
     def __iter__(self) -> Iterator[GOESMultiCloudObservation]:
         """Return new instances of GOESMultiCloudObservation each containing a single time step."""
         for file in self.nc_files:
-            yield GOESMultiCloudObservation(file_source=[file], validate=False, sort=False)
+            yield self._subset([file])
 
     def __getitem__(self, index: int | slice) -> GOESMultiCloudObservation:
         """Return a new instance of GOESMultiCloudObservation containing only a subset of files."""
@@ -138,7 +138,17 @@ class GOESMultiCloudObservation(ConfigMixin):
             files = self.nc_files[index]
         else:
             files = [self.nc_files[index]]
-        return GOESMultiCloudObservation(files, validate=False, sort=False)
+        return self._subset(files)
+
+    def _subset(self, files: list[Path]) -> GOESMultiCloudObservation:
+        return GOESMultiCloudObservation(
+            files, validate=False, sort=False, chunk_size=self._chunk_size, engine=self._engine, parallel=self._parallel
+        )
+
+    @staticmethod
+    def open_source(path: str | PathLike, *, engine: str = "netcdf4") -> xr.Dataset:
+        """Open one packed source directly. Use as a context manager to own the handle."""
+        return xr.open_dataset(path, engine=engine, decode_cf=False, chunks=None, cache=False)
 
     @property
     def ds(self) -> xr.Dataset:
@@ -180,7 +190,7 @@ class GOESMultiCloudObservation(ConfigMixin):
             file_source = Path(file_source)
             if file_source.is_dir():
                 if GOESMetadataCatalog.csv_exists(file_source):
-                    file_list = GOESMetadataCatalog.files_from_csv(file_source)
+                    file_list = [Path(path) for path in GOESMetadataCatalog.files_from_csv(file_source)]
                 elif recursive:
                     file_list = file_source.rglob("*.nc")
                 else:
@@ -1254,7 +1264,7 @@ class GOESMultiCloudObservation(ConfigMixin):
         """
         Load the dataset into memory.
 
-        This method uses Dask's compute() method to load the dataset into memory.
+        The existing dataset is loaded in place so its close callback stays attached.
         It is typically used before performing data analysis or visualization.
 
         Returns
@@ -1262,7 +1272,7 @@ class GOESMultiCloudObservation(ConfigMixin):
             GOESMultiCloudObservation: The loaded GOESMultiCloudObservation object.
         """
         # Load the dataset into memory
-        self.ds = self.ds.compute()
+        self.ds.load()
         return self
 
     ############################################################################################
@@ -1477,14 +1487,10 @@ class GOESMultiCloudObservation(ConfigMixin):
 
         This method is safe to call multiple times, and it will not raise any errors
         if the dataset is already closed.
-
-        :raises ValueError: If the store type is invalid.
         """
-        if hasattr(self, "ds") and self.ds is not None:
-            # Close the dataset to release system resources
-            self.ds.close()
-            # Release the dataset object
-            self.ds = None
+        if self._ds is not None:
+            self._ds.close()
+            self._ds = None
 
     ############################################################################################
     # DUNDER

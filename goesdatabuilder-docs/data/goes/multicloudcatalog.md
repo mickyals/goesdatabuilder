@@ -1,265 +1,84 @@
 # GOESMetadataCatalog
 
-## Overview
+Use `GOESMetadataCatalog` to inspect GOES ABI MCMIP NetCDF headers and scalar metrics. The catalog reads one file at a time. It does not regrid pixels, choose between rival scans, or assign Zarr slots.
 
-The `GOESMetadataCatalog` class provides a lightweight scanning and cataloging solution for GOES ABI L2+ NetCDF files. It extracts only metadata (global attributes, band statistics, data quality metrics) without loading data arrays, making it suitable for processing large GOES archives.
+## Export and rediscover inputs
 
-### Key Features
-
-- Sequential file scanning with tqdm progress tracking
-- Validation pipeline for GOES naming conventions, orbital consistency, and file structure
-- Metadata extraction from global attributes, per-band statistics, and data quality metrics
-- CSV persistence with support for incremental append operations
-- Query interface for filtering by time range, platform, and orbital slot
-- Error tracking with timestamped validation error records
-- Cumulative in-memory state (multiple `scan_files` calls accumulate results)
-
-## Architecture
-
-Files are processed through a validation and extraction pipeline:
-
-```
-File Discovery -> Pattern Validation -> NetCDF Open (metadata only) ->
-  Global Attribute Extraction -> Orbital Consistency Check ->
-  Band Statistics Extraction -> Data Quality Extraction -> Catalog Update
-```
-
-Failed files are recorded in the validation errors DataFrame with timestamps and error messages. Processing continues regardless of individual file failures.
-
-## Data Model
-
-The catalog maintains four internal DataFrames:
-
-1. **observations** (`_observations`): File-level metadata from global attributes, mapped via `PROMOTED_ATTRS`. Includes `file_path` and `file_size_mb`.
-2. **band_statistics** (`_band_statistics`): Per-band statistics for all 16 ABI channels (one row per band per file).
-3. **data_quality** (`_data_quality`): GRB and L0 error percentages per file.
-4. **validation_errors** (`_validation_errors`): Files that failed validation with error messages and timestamps.
-
-All four are exposed as read-only copies via properties.
-
-### Observations Schema
-
-Columns correspond to the values in `multicloudconstants.PROMOTED_ATTRS` (mapping of ~30 GOES NetCDF global attributes to standardized names), plus:
-- `file_path`: Absolute path to the source file
-- `file_size_mb`: File size in megabytes
-- `time`: Timestamp from the `t` coordinate in the NetCDF file
-
-Time columns (`time_coverage_start`, `time_coverage_end`, `date_created`, `time`) are converted to `datetime64` after scanning and on CSV load (using ISO8601 format parsing).
-
-### Band Statistics Schema
-
-One row per band per observation (16 rows per file):
-- `observation_id`: Links to the observation
-- `band`: Band number (1-16)
-- `has_cmi`: Boolean flag for CMI variable presence
-- Bands 1-6: `min_reflectance`, `max_reflectance`, `mean_reflectance`, `std_dev_reflectance`
-- Bands 7-16: `min_brightness_temp`, `max_brightness_temp`, `mean_brightness_temp`, `std_dev_brightness_temp`
-- `outlier_count`: Outlier pixel count (all bands)
-
-### Data Quality Schema
-
-- `grb_errors_percent`: Percentage of uncorrectable GRB errors
-- `l0_errors_percent`: Percentage of uncorrectable L0 errors
-
-### Validation Rules
-
-File validation (`_validate_file`) checks:
-- File exists and is a regular file
-- Filename matches `multicloudconstants.GOES_FILENAME_PATTERN`
-
-Orbital consistency (`_validate_orbital_consistency`) validates extracted metadata against:
-- `multicloudconstants.VALID_ORBITAL_SLOTS`: GOES-East, GOES-West, GOES-Test, GOES-Storage
-- `multicloudconstants.VALID_PLATFORMS`: G16, G17, G18, G19
-- `multicloudconstants.VALID_SCENE_IDS`: Full Disk, CONUS, Mesoscale
-
-Validation errors are collected in a pending list during scanning and flushed to the `_validation_errors` DataFrame at the end of `scan_files`.
-
-## Usage Examples
-
-### Basic Scanning
+Use a new catalog directory for the first export. This example takes the six originals in the verified digest cache from the [M02 run](../../refactor/runs/2026-12-29-catalog.md). Run from the repository root with `M02_CACHE` set.
 
 ```python
-from goesdatabuilder.data.goes.multicloudcatalog import GOESMetadataCatalog
+import csv
+import os
+from pathlib import Path
 
-catalog = GOESMetadataCatalog(output_dir='./catalog')
+from goesdatabuilder import GOESMetadataCatalog, GOESMultiCloudObservation
 
-# Scan from directory (glob pattern, delegates to scan_files)
-catalog.scan_directory('/data/GOES18/', pattern='**/*.nc')
+cache = Path(os.environ["M02_CACHE"])
+with open("goesdatabuilder-docs/refactor/goes16-point-checks.csv", newline="") as stream:
+    rows = list(csv.DictReader(stream))
+sources = [cache / row["file_sha256"] / Path(row["url"]).name for row in rows]
 
-# Or scan explicit file list
-catalog.scan_files(file_list)
+catalog = GOESMetadataCatalog().scan_files(sources, hash_sources=True)
+print(catalog.summary())
+if not catalog.validation_errors.empty:
+    raise ValueError(catalog.validation_errors)
+assert set(catalog.observations.source_sha256) == {row["file_sha256"] for row in rows}
 
-# Or scan a single file
-metadata = catalog.scan_file('/path/to/file.nc')
-# Returns dict with 'global_attrs', 'band_statistics', 'data_quality'
-# or None if validation fails
-
-# Save to CSV
-catalog.to_csv()
+out = Path("output/six-scans")
+catalog.to_csv(out)
+reloaded = GOESMetadataCatalog.from_csv(out)
+files = GOESMultiCloudObservation.get_nc_files(out)
+assert len(files) == len(reloaded) == 6
 ```
 
-### Cumulative Scanning
+`scan_directory(directory, pattern="**/*.nc", hash_sources=True)` discovers files by glob. Repeated calls to `scan_files` or `scan_directory` accumulate candidates. A repeated observation does not establish another hour of data.
 
-`scan_files` concatenates new results with existing internal DataFrames, so multiple calls accumulate:
+## Inspect a single source
 
 ```python
-catalog = GOESMetadataCatalog(output_dir='./catalog')
-catalog.scan_directory('/data/january/')
-catalog.scan_directory('/data/february/')
-# catalog.observations now contains both months
-catalog.to_csv()
+import xarray as xr
+
+from goesdatabuilder import GOESMetadataCatalog, GOESMultiCloudObservation
+
+catalog = GOESMetadataCatalog()
+record = catalog.scan_file(files[0], hash_source=True)
+if record is None:
+    raise ValueError(catalog.validation_errors)
+
+with GOESMultiCloudObservation.open_source(files[0]) as raw:
+    inspected = catalog.inspect_dataset(
+        xr.decode_cf(raw), source_sha256=record["global_attrs"]["source_sha256"]
+    )
+    assert inspected["data_quality"] == record["data_quality"]
 ```
 
-### Loading Existing Catalog
+`scan_file` checks the path, opens and closes the file, and adds the path and file size to the returned metadata. `inspect_dataset` accepts a decoded, caller-owned NetCDF dataset. It expects any supplied SHA-256 to have been measured independently. Neither call adds a successful file to the accumulated tables.
 
-```python
-catalog = GOESMetadataCatalog(output_dir='./catalog')
-catalog.from_csv  # loads observations.csv, band_statistics.csv, etc.
+An invalid ID, missing source name, inconsistent orbital metadata or a dangling CF reference fails inspection. A declared CMI ancillary link has to include its own DQF. `scan_file` records failures and returns `None`. A batch continues with the remaining paths. Missing optional outlier counts and anomalous times remain attached to the scan as inspection issues. No primary measurement is replaced.
 
-print(len(catalog))  # number of valid observations
-print(catalog)
-# GOESMetadataCatalog(observations=500, errors=3, time_range=2024-01-01..2024-01-31)
-```
+## Identity and tables
 
-### Querying
+Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band` to select one field's statistics. The original name is the source declaration, independent of the current file path. The default metadata scan leaves the digest missing to avoid a full byte pass. To distinguish files that share declarations, request hashing and compare the result with the trusted manifest. Identical or conflicting candidates remain available for subsequent planning.
 
-```python
-# Access DataFrames (returns copies)
-obs = catalog.observations
-stats = catalog.band_statistics
-dq = catalog.data_quality
-errors = catalog.validation_errors
+| File | Contents |
+|---|---|
+| `observations.csv` | Promoted source attributes, absolute path, size in MiB, timestamp, bounds, digest and `inspection_issues` as a JSON list |
+| `band_statistics.csv` | 16 rows per scan with the band number, CMI presence, reported min, max, mean, standard deviation and nullable outlier count |
+| `global_data_quality.csv` | Source identity and the reported GRB and L0 error percentages |
+| `validation_errors.csv` | Rejected paths, error messages and timestamps. A clean export may omit this table. |
 
-# Filter by time period
-files = catalog.get_files_for_period(
-    start=datetime(2024, 1, 1),
-    end=datetime(2024, 1, 31),
-    orbital_slot='GOES-East',  # optional
-)
+The `observations`, `band_statistics`, `data_quality` and `validation_errors` properties return copies. The statistics are the scalars reported by the source. A non-fill statistic can fall outside its declared range. The catalog keeps that value without clipping it or substituting a newly computed statistic.
 
-# Filter by platform
-g18_files = catalog.get_files_for_platform('G18')
+### Times and queries
 
-# All valid/invalid files
-valid = catalog.get_valid_files()       # list[str]
-invalid = catalog.get_invalid_files()   # DataFrame
+- `time` preserves the decoded observation coordinate `t`. `time_bounds_start` and `time_bounds_end` preserve its bounds.
+- `time_coverage_start`, `time_coverage_end` and `date_created` come from the global attributes. Their precision can differ from that of the coordinate bounds.
+- The catalog uses UTC. `get_files_for_period(start, end, orbital_slot="GOES-East")` tests the global coverage **start** inclusively. Naive query times mean UTC. `get_files_for_platform("G16")` and `get_valid_files()` return lists of paths.
 
-# Summary statistics
-summary = catalog.summary()
-# {'total_scanned': ..., 'valid_files': ..., 'invalid_files': ...,
-#  'platforms': {'G18': 500, ...}, 'orbital_slots': {...},
-#  'scenes': {...}, 'time_range': (earliest, latest),
-#  'total_size_gb': ...}
-```
+## Compatibility and failure boundaries
 
-### Incremental CSV Updates
+`csv_exists(out)` checks for `observations.csv`, which is sufficient for path discovery. `csv_exists(out, all_files=True)` checks the physical presence of all four files. `files_from_csv(out)` reads only paths. `from_csv(out)` accepts an absent or empty error table and checks metric references in revision-keyed exports. These methods accept a string or Path and default to the configured catalog directory.
 
-```python
-catalog = GOESMetadataCatalog(output_dir='./catalog')
-catalog.from_csv
+Legacy quality CSVs lack an observation key. They remain readable without assigning identities by row position. Rescan original files into a new directory to obtain keyed metrics. Keep the old directory for comparison.
 
-# Scan new files (accumulates with loaded data in memory)
-catalog.scan_directory('/data/new_files/')
-
-# Append only new records to existing CSVs (validates column schema)
-catalog.append_to_csv()
-```
-
-`append_to_csv` checks that new data columns match existing CSV columns and raises `ValueError` on schema mismatch.
-
-### Error Monitoring
-
-```python
-errors = catalog.validation_errors
-if not errors.empty:
-    print(f"Found {len(errors)} validation errors")
-    print(errors[['file_path', 'error_message']])
-```
-
-## Output Files
-
-```
-catalog/
-├── observations.csv          # File-level metadata (PROMOTED_ATTRS + file_path + file_size_mb)
-├── band_statistics.csv       # Per-band statistics (16 rows per observation)
-├── global_data_quality.csv   # GRB/L0 error percentages
-└── validation_errors.csv     # Failed files with error messages and timestamps
-```
-
-Only non-empty DataFrames are written. `to_csv` overwrites existing files; `append_to_csv` appends with schema validation.
-
-## Integration
-
-```
-Raw GOES Files -> GOESMetadataCatalog -> file list -> GOESMultiCloudObservation -> Regridder -> GOESZarrStore
-```
-
-The `GOESPipelineOrchestrator` uses the catalog to discover and filter files before passing them to `GOESMultiCloudObservation`. The orchestrator calls `scan_directory` to build the catalog, `to_csv` to persist it, and `from_csv` to reload on subsequent runs. File filtering by orbital slot and scene ID is applied by the orchestrator's `_get_files_from_catalog` method using values from the pipeline config.
-
-## Performance
-
-- Opens files with `xr.open_dataset(engine='netcdf4', chunks=None)` for metadata-only access
-- No data arrays are loaded into memory
-- Sequential processing with tqdm progress bar showing valid/invalid counts in real time
-- Single `pd.concat` at the end of `scan_files` rather than per-file DataFrame append
-- NumPy types automatically converted to Python native types during extraction
-
-## API Reference
-
-### Constructor
-```python
-GOESMetadataCatalog(output_dir: Union[str, Path])
-```
-Creates output directory if it doesn't exist. Initializes empty DataFrames and pending error list.
-
-### Scanning Methods
-```python
-scan_file(file_path: Union[str, Path]) -> Optional[dict]
-    # Returns {'global_attrs': dict, 'band_statistics': list[dict], 'data_quality': dict}
-    # or None on validation failure
-
-scan_files(file_paths: list) -> GOESMetadataCatalog
-    # Sequential scan with progress bar, concatenates with existing data, returns self
-
-scan_directory(directory: Union[str, Path], pattern: str = '**/*.nc') -> GOESMetadataCatalog
-    # Glob + scan_files, returns self. Raises ValueError if directory doesn't exist.
-```
-
-### Persistence Methods
-```python
-to_csv() -> None                      # Write all DataFrames to CSV (overwrite)
-from_csv() -> GOESMetadataCatalog     # Load from existing CSVs, returns self
-append_to_csv() -> None               # Append to existing CSVs (schema validated)
-```
-
-### Query Methods
-```python
-get_files_for_period(start: datetime, end: datetime,
-                     orbital_slot: Optional[str] = None) -> list[str]
-get_files_for_platform(platform_id: str) -> list[str]
-get_valid_files() -> list[str]
-get_invalid_files() -> pd.DataFrame
-summary() -> dict
-```
-
-### Properties
-```python
-observations -> pd.DataFrame         # Copy of observation metadata
-band_statistics -> pd.DataFrame      # Copy of band statistics
-data_quality -> pd.DataFrame         # Copy of data quality metrics
-validation_errors -> pd.DataFrame    # Copy of validation errors
-```
-
-### Magic Methods
-```python
-__repr__() -> str    # GOESMetadataCatalog(observations=N, errors=M, time_range=...)
-__len__() -> int     # Number of valid observations
-```
-
-## Dependencies
-
-- **xarray**: NetCDF file handling (metadata-only access)
-- **pandas**: DataFrame operations and CSV persistence
-- **numpy**: Type conversion during extraction
-- **tqdm**: Progress bar for scanning (required, imported at module level)
-- **multicloudconstants**: `PROMOTED_ATTRS`, `VALID_PLATFORMS`, `VALID_ORBITAL_SLOTS`, `VALID_SCENE_IDS`, `GOES_FILENAME_PATTERN`
+`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. A crash during a multi-file write can still leave a partial snapshot. Use disposable outputs until recovery and publication have been tested.

@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -16,11 +16,13 @@ from tqdm import tqdm
 
 from goesdatabuilder.data.goes import multicloudconstants as multicloudconstants
 from goesdatabuilder.data.goes.multicloud import GOESMultiCloudObservation
-from goesdatabuilder.regrid.geostationary import GeostationaryRegridder
 from goesdatabuilder.store.datasets import GOESZarrStore
 from goesdatabuilder.store.zarrstore import ArrayPresetLike
 from goesdatabuilder.utils.config import ConfigDefault, ConfigMixin
 from goesdatabuilder.utils.grid_utils import build_longitude_array
+
+if TYPE_CHECKING:
+    from goesdatabuilder.regrid.geostationary import GeostationaryRegridder
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +189,7 @@ class GOESPipelineOrchestrator(ConfigMixin):
     def initialize_regridder(
         self,
         target_grid: dict | None = None,
-    ) -> GeostationaryRegridder:
+    ) -> "GeostationaryRegridder":
         """
         Initialize GeostationaryRegridder.
 
@@ -199,6 +201,8 @@ class GOESPipelineOrchestrator(ConfigMixin):
         -------
             GeostationaryRegridder instance
         """
+        from goesdatabuilder.regrid.geostationary import GeostationaryRegridder
+
         logger.info("Initializing regridder...")
 
         # Ensure observation is initialized
