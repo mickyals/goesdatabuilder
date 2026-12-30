@@ -8,6 +8,8 @@ GOES Data Builder provides a pipeline for transforming raw geostationary-project
 
 For a single full-disk source, [native conversion](#one-native-scan) preserves the fixed grid and the original quality flags. Choose the geographic pipeline when you need an interpolated latitude/longitude grid.
 
+For the native refactor, see the [current handoff](goesdatabuilder-docs/refactor/PLAN.md#current-handoff). The [16-pair requirement for prepared timesteps](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#prepared-timesteps) is a design decision awaiting implementation.
+
 ### Key Features
 
 - **Pipeline orchestration** with checkpointing, error recovery, retry logic, and data-driven region detection (`GOESPipelineOrchestrator`)
@@ -372,16 +374,16 @@ See [Configuration Documentation](goesdatabuilder-docs/configs/configuration-fil
 
 ### Core Components
 
-- [GOESPipelineOrchestrator](goesdatabuilder-docs/pipelines/GOESPipelineOrchestrator.md)
-- [GOESMultiCloudObservation](goesdatabuilder-docs/data/goes/GOESMultiCloudObservation.md)
-- [GeostationaryRegridder](goesdatabuilder-docs/regrid/GeostationaryRegridder.md)
-- [GOESZarrStore](goesdatabuilder-docs/store/GOESZarrStore.md)
+- [GOESPipelineOrchestrator](goesdatabuilder-docs/pipelines/goesmulticloudpipeline.md)
+- [GOESMultiCloudObservation](goesdatabuilder-docs/data/goes/multicloud.md)
+- [GeostationaryRegridder](goesdatabuilder-docs/regrid/geostationary.md)
+- [GOESZarrStore](goesdatabuilder-docs/store/datasets/goesmulticloudzarr.md)
 
 ### Supporting Components
 
-- [GOESMetadataCatalog](goesdatabuilder-docs/data/goes/GOESMetadataCatalog.md)
+- [GOESMetadataCatalog](goesdatabuilder-docs/data/goes/multicloudcatalog.md)
 - [multicloudconstants](goesdatabuilder-docs/data/goes/multicloudconstants.md)
-- [ZarrStoreBuilder](goesdatabuilder-docs/store/ZarrStoreBuilder.md)
+- [ZarrStoreBuilder](goesdatabuilder-docs/store/zarrstore.md)
 - [grid_utils](goesdatabuilder-docs/utils/grid_utils.md)
 - [Configuration Files](goesdatabuilder-docs/configs/configuration-files.md)
 

@@ -35,6 +35,15 @@ Use the [research commandments](research-commandments.md) to judge a scientific 
 
 ## Choosing an abstraction
 
-15. **E15 · Practise parsimony.** Name the real caller and the guarantee the existing code cannot express. Reuse a function or existing type where it suffices. Before generalising, try a second real input with a different grid, field definition or layout. Add a new abstraction only when it prevents an identified failure or removes a demonstrated ambiguity.
+15. **E15 · Practise parsimony across the whole codebase.** Apply the same test to every legacy class, new class, helper and proposed layer. Name the real caller, the invariant it needs and the smallest example that would break if the code disappeared. Before generalising, try a second real input with a different grid, field definition or layout.
+
+For a change under review, follow the request through configuration, data access, storage and the reader. Compare keeping, simplifying, sharing and removing the relevant code.
+
+- Prefer an existing operation or a small function. A class should own identifiable state, a lifetime or an invariant that its callers would otherwise manage inconsistently.
+- When two paths implement the same rule, give it one owner. Keep separate rules where the science differs. Preserve an independent test oracle even when production code is shared.
+- Count extra source reads, stored copies and places that must agree as costs alongside code size. A short wrapper can still hide a second full-disk read.
+- Name the behaviour and regression check before retiring a path. Check documented uses and external compatibility. Propose removals outside the delegated scope for review.
+
+See the [GOES caller review](refactor/GOES-refactor-framework.md#parsimony-in-the-current-checkout) for concrete examples.
 
 Adapted from the researcher's [JRT engineering principles](https://github.com/mickyals/jax_research_template/blob/f002e8afb38f4d338c5c6faabf2b871e26eba86c/docs/engineering.md). That document credits [acidgreenservers](https://gist.github.com/acidgreenservers/001185d63e5cd65f9fbe6f7a1c70a200) for the earlier engineering guidance. The GOES examples and test requirements here apply to this refactor.

@@ -151,6 +151,29 @@ For the 28 June 2024 daylight case, the source time is 18:05:06.934811 UTC. At r
 
 **Composition check.** Cropping before interpolation can change a value near the boundary if a required source vertex is discarded. Compare a cropped full result with a result computed from a subset that retains every contributor. A faster read is equivalent only if the contributor set and weights survive.
 
+### Prepared timesteps
+
+**Every timestep in the final prepared Zarr must contain all 16 matched CMI and DQF pairs.** The researcher accepted this constraint on 29 December 2026. It applies to selection for the prepared dataset. Native preservation retains source missingness, measurements and flags. Existing geographic subset requests keep their current meaning.
+
+Let s be the chosen source revision for timestep t. Let A be the exact set of included cells on the requested product grid and b a band in C01 through C16. At cell p, a pair requires a non-fill CMI and its own non-fill DQF from the declared vocabulary at the same address. Check the field definitions, masks, grid, time and revision first.
+
+```text
+P(s,b,A) = {p ∈ A | CMI(s,b,p) is observed and DQF(s,b,p) is present and declared}
+n(s,b,A) = |P(s,b,A)|
+eligible(s,A) ⇔ for every b ∈ {1,…,16}, n(s,b,A) ≥ 1
+```
+
+The minimum is one jointly observed cell **per band**. Different bands can meet it at different cells. Applications requiring a common pixel across bands must explicitly intersect their supports, as in [PAIR-01](#a-test-that-distinguishes-two-execution-orders). A measured zero counts. Preserve a nonzero quality category with its meaning. No DQF 0 filter, coverage percentage or imputation is implied. Additional quality cuts require a scientific decision.
+
+| Check | Evidence required | Failure behaviour |
+|---|---|---|
+| Catalogue | Resolve one revision and exactly one result per band for the same grid, domain and rule. Separate field presence, missing counts and measured joint counts from reported source statistics. | Missing, ambiguous or stale evidence is unresolved. Recheck the verified original before admission. Keep the reason and affected band. |
+| Selection | Require all 16 positive counts on the requested support. Full-disk counts cannot certify a crop. A transformed product must use its own output grid and declared method. | A confirmed zero for any band excludes the entire timestep from this prepared selection. Retain the native evidence and catalogue entry. |
+| Completion | Bind all 32 fields, observation time and bounds, grid, revision and required catalogue rows to one slot. Verify complete writes independently of the pixel values. | An interrupted or inconsistent slot stays incomplete. Repair it against the same plan. Never reclassify a failed write as scientific exclusion. |
+| Publication | Independently reopen the candidate, reconcile every selected revision and timestep with the catalogue and check all pairs on the output domain. | Any missing, extra, duplicated, shifted or unverified binding blocks publication. Keep the last accepted generation readable. |
+
+A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The exact CSV layout and recovery mechanism remain design choices.
+
 ## 7. Plan identity before writing
 
 **A partially written scan can look like a real observation.** On main, [metadata is appended first](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L417-L475), then each field is appended separately. A failure after CMI and before its DQF can leave different array lengths. [Checkpoint continuation](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/pipelines/goesmulticloudpipeline.py#L786-L800) resumes by position. Test this as a failure scenario. No production corruption is asserted.
@@ -198,6 +221,19 @@ The first shared operation is source inspection. The first new scientific operat
 
 **Configuration may choose execution details** such as chunking, concurrency and backend. Any change to source eligibility, location selection, quality policy, units or weighting belongs in the product definition and its provenance.
 
+### Parsimony in the current checkout
+
+Apply [E15](../engineering.md#choosing-an-abstraction) to both the original code and the M01/M02 additions. These are review targets at `7d000b0`. The right column gives proposals to test before changing any public API.
+
+| Actual callers and shared responsibility | Smallest change to evaluate |
+|---|---|
+| [Observation discovery](../../goesdatabuilder/data/goes/multicloud.py) uses `files_from_csv` for paths. [Catalogue inspection](../../goesdatabuilder/data/goes/multicloudcatalog.py) extracts revision metadata and reported scalars. | Keep path discovery cheap. Extend the existing keyed catalogue for paired evidence. Count cells only for a declared domain, preferably during an existing read. A second catalogue class would need a separate responsibility. |
+| `scan_file`, [`build_native`](../../goesdatabuilder/store/datasets/native.py) and [`plan_native`](../../goesdatabuilder/store/datasets/native_collection.py) hash bytes and check for source changes with slightly different file attributes. The two native paths also open, decode, validate and inspect. | Compare the three lifetimes and failure policies. Share the identical checks in a small function if it prevents drift. Preserve optional hashing for discovery, raw packing for native reads, caller-owned handles and revalidation after a time gap. Measure opens and bytes. |
+| [Band definitions](../../goesdatabuilder/data/goes/multicloudconstants.py) supply `ALL_BANDS`. Native `_FIELDS` expands the pairs. Catalogue statistics iterate 1 through 16. The [point reader](../../goesdatabuilder/data/goes/native.py) checks a named ancillary link. | Use one band inventory and one interpretation of a matched pair wherever the contracts agree. Keep raw CF validation and decoded point checks where each protects a different input. Test a missing or cross-linked DQF. |
+| [`process_single_observation`](../../goesdatabuilder/pipelines/goesmulticloudpipeline.py) appends time and fields directly. [`GOESZarrStore.append_observation`](../../goesdatabuilder/store/datasets/goesmulticloudzarr.py) separately allows optional DQF. [`ZarrStoreBuilder.write_array`](../../goesdatabuilder/store/zarrstore.py) already supports selected writes. | Trace callers of both append paths before consolidating. Reuse selected writes and the existing planned inverse for native slots. Keep one owner for completion. Preserve geographic compatibility and test BASE-03, LEGACY, RESUME and PUBLISH before retiring any route. |
+
+Keep the independent NetCDF comparison in the tests. Sharing the production selector or eligibility calculation with its reference would hide the exact class of error the comparison must detect.
+
 ## 9. Apply the framework beyond storage
 
 **Can a scientist compute a band difference without creating a Zarr store?** Use this as a design check for the wider library. It exercises the reader, catalogue, navigation and recipe boundaries with a quantity that the native conversion never computes.
@@ -231,7 +267,7 @@ A mean of paired differences uses only column 4501 and gives **5.65289 K**. Subt
 |---|---|---|
 | Baseline | Record revision and local changes. Characterise a legacy reader, a partial append and a mixed quality flag. | No writes to a live destination. |
 | M01 · One scan | Verify G16-20240628-18, write 16 CMI and 16 DQF arrays, reopen in plain xarray, check codes and navigation independently. | Keep legacy reads working. Skip the regridder and geographic mesh. |
-| M02 · Six scans | Verify grid and schema grouping, catalogue round trip, conflict handling, interruption and replay. | An incomplete slot never becomes a published observation. |
+| M02 · Six scans | Verify grouping, catalogue round trip, the 16-pair rule for prepared data, conflict handling, interruption and replay. | Only verified complete slots can be published. Preserve native gaps and missingness. |
 | M03 · Queries | Prove the point series and box mask. Inspect transferred ranges and bytes for small reads. | Correct output alone cannot establish efficient access. |
 | M04 · Throughput | Compare matched 24-hour runs and then 168 consecutive hours including a slow interval, day and night. | Require real backend evidence before forecasting archive cost. |
 | Derived product | Resolve categorical rules, invalid contributors, same-shape grids and cached weights. Reproduce a labelled derived output. | Keep historic data available. Choose any replacement policy explicitly. |
@@ -264,11 +300,12 @@ The researcher accepted the architectural review on the version2 checkout at a00
 | Omitted image bound units in the 2017 and 2018 headers | The researcher approved using each axis’s declared radians only when its full ordered set of centres and both image edges agree within the existing float32 tolerance. Reject conflicting units. Preserve the omitted attributes and the original full instrument name. | GROUP, COORDINATES, POINT |
 | Identification by path or time | Keep candidate locations, source revisions and selection distinct. Record source evidence, flag conflicts before writing and preserve alternatives. Report temporal inconsistencies without substituting filename time. Use stable revision keys for metrics. | CATALOG, GROUP, SERIES |
 | Whole-scan rejection for optional metrics or limited support | Record inspection issues separately from eligibility. Preserve available measurements. A missing optional count remains missing. Size and duration alone cannot decide eligibility. | CATALOG, DOMAIN |
+| Field presence alone versus [prepared timestep eligibility](#prepared-timesteps) | Require 16 matched CMI and DQF pairs per included timestep with catalogue evidence and independent Zarr verification. Preserve excluded revisions and reasons. The admission rule leaves native preservation unchanged. | PREPARED, RESUME, PUBLISH |
 | Native centre versus interpolation | Check visibility and coverage before choosing the nearest centre on each native scan axis. Return the actual centre, address and original quality. Report an ambiguous tie until a tie-break policy is chosen. | POINT, SERIES, DOMAIN |
 | Positional appends and fill-based restart | Use planned locations, verified completion independent of science values and a separate publication decision. Protect previous generations and require zero rewrites on completed-source replay. | GROUP, RESUME, PUBLISH |
 | Replacing historical derived quality | Characterise existing behaviour. Require a versioned, researcher-approved contributor policy before changing geographic outputs. Preserve contributors and method for summaries and differences. | GRID-01, DQF-01, DQF-02, EQUIV-01, PAIR-01, STAT-01 |
 
-Open decisions include precedence among competing hourly observations, treatment of anomalous time in chronological products, exact tie breaking, partial-field reuse on restart, derived quality rules and production cutover. M01 is a single-source local pilot. It does not decide these questions.
+Open decisions include precedence among competing hourly observations, treatment of anomalous time in chronological products, exact tie breaking, partial-field reuse on restart, derived quality rules and production cutover. The single-source pilot and the GROUP plan leave these questions open.
 
 ### Evidence and provenance
 

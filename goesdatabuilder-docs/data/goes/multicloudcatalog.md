@@ -69,6 +69,12 @@ Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band
 
 The `observations`, `band_statistics`, `data_quality` and `validation_errors` properties return copies. The statistics are the scalars reported by the source. A non-fill statistic can fall outside its declared range. The catalog keeps that value without clipping it or substituting a newly computed statistic.
 
+### What a catalogue row can establish
+
+The current `has_cmi` column reports whether the variable exists. The reported means, outlier counts and GRB/L0 percentages cannot establish a valid CMI and DQF pair at a given location. The current CSVs lack a per-band DQF presence check and measured joint counts. Loading the tables or calling `get_valid_files()` does not establish prepared eligibility.
+
+The [prepared timestep rule](../../refactor/GOES-refactor-framework.md#prepared-timesteps) is awaiting implementation. Reuse the source revision and band keys. Scope measured counts to the grid, included cells and rule used to compute them. Resolve duplicate or incomplete evidence before selection and retain excluded revisions with reasons. Never infer a zero count from a blank optional metric. Keep older CSVs readable and write any expanded schema to a separate directory.
+
 ### Times and queries
 
 - `time` preserves the decoded observation coordinate `t`. `time_bounds_start` and `time_bounds_end` preserve its bounds.

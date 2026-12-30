@@ -15,6 +15,8 @@ Check the branch, HEAD and local changes. Read the [current handoff](goesdatabui
 
 Apply the [research commandments](goesdatabuilder-docs/research-commandments.md) first and the [engineering principles](goesdatabuilder-docs/engineering.md) where relevant. Prefer the smallest change that protects the observation.
 
+Apply [parsimony](goesdatabuilder-docs/engineering.md#choosing-an-abstraction) equally to legacy and newly written code. Trace the caller before adding or retaining a class, wrapper or code path. Identify what can be reused, simplified or retired and which test protects the behaviour. Keep removal of public APIs and changes to scientific meaning subject to researcher approval.
+
 ## Before calling a change verified
 
 - Name the observation, the requested output and what must survive. Separate declared properties, measured statistics and chosen transformations.

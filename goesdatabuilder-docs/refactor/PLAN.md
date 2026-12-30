@@ -1,20 +1,52 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**29 December 2026 · M02 GROUP**
+**29 December 2026 · M02 GROUP complete · Prepared timestep rule agreed**
 
 ## Current handoff
 
-**GROUP passed for all six GOES-16 originals. Work is paused for discussion at the researcher’s request.** See the [run record](runs/2026-12-29-group.md) for the source IDs, bindings, revision digest, commands, failures and limits. The [cumulative ledger](runs/2026-12-29-group.csv) has 11 passing cases and 14 unrun. Only GROUP changed since CATALOG.
+**Implementation is paused after GROUP.** The researcher requested discussion before further work. The [16-pair rule](GOES-refactor-framework.md#prepared-timesteps) now governs the final prepared dataset. It still needs implementation and end-to-end verification. The latest request in a new chat determines scope.
 
-| Topic | Current evidence |
-|---|---|
-| Repository | The sole checkout is `goesdatabuilder-native` on `refactor/native-goes-zarr`. Commit `09c3792ae7acd19d554ddbfcd65a5861fbc6f235` includes the research records, M01 and CATALOG. GROUP changes remain unstaged. Include the new planner, tests and run records when reviewing. |
-| Planning | [plan_native](../../README.md#plan-native-groups) reads a bounded inventory. The six revisions map to two grids and three groups of sizes 1, 1 and 4. A reversed listing reproduced every assignment. Repeated bytes share one slot, explicit gaps remain visible and conflicting revisions stop planning. |
-| Older sources | The [approved rule](GOES-refactor-framework.md#accepted-decisions--29-december-2026) resolved the older instrument wording and missing extent units after the initial failures. Single-source writes preserved the original declarations and complete axes. The 2017 C01 zero at (641, 3094) remained observed with DQF 2. |
-| Verification | All 22 tests passed without skips on Python 3.14.2. The stronger independent slot-order check also passed separately. The fresh-process daylight comparison matched all 941,432,832 signed codes. |
-| Limits | The plan assigns addresses within a frozen inventory. It provides no completion or publication guarantee. The older field comparisons used selected pixels. No multi-source store or production data changed. |
+### Start here
 
-**First unfinished case is M02 RESUME.** Discuss whether to rebuild an incomplete slot or reuse independently verified fields. Completed slots must survive replay without field rewrites. The researcher has deferred this choice. RESUME and PUBLISH remain unrun.
+Use the single `goesdatabuilder-native` checkout on `refactor/native-goes-zarr`. The original directory was retired. The mathematical framework, research guidance, evidence and code live together here. Check the live branch, HEAD and local changes before relying on the snapshot below.
+
+```bash
+git status --short --branch
+git rev-parse HEAD
+git log -3 --oneline
+(cd goesdatabuilder-docs/refactor/evidence && sha256sum -c SHA256SUMS)
+```
+
+Read [AGENTS.md](../../AGENTS.md), the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework and accepted decisions](GOES-refactor-framework.md#accepted-decisions--29-december-2026), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [GROUP commands](runs/2026-12-29-group.md#commands-and-settings) for the Python 3.14.2 environment, `M02_CACHE`, `M01_SOURCE` and tests. Full scenes, local catalogues and disposable stores live outside Git. A missing required original blocks the affected claim.
+
+### What has passed
+
+| Revision | Verified behaviour | Limit |
+|---|---|---|
+| `09c3792` · [M01](runs/2026-12-29-m01.md) | One daylight native Zarr round trip. All 941,432,832 signed codes matched. The Toronto C13 reading at (638, 2545) is 2861 with DQF 0. | BASE-03 reproduced a legacy interruption leaving time and C13 one entry ahead of three other fields. Recovery remains open. |
+| `09c3792` · [CATALOG](runs/2026-12-29-catalog.md) | Six verified originals round-tripped through CSV with 6 observations, 96 band rows and 6 keyed quality rows. | [Current catalogue columns](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) do not establish domain-specific paired counts. |
+| `7d000b0` · [GROUP](runs/2026-12-29-group.md) | [`plan_native`](../../README.md#plan-native-groups) assigned six revisions to two grids and three groups of 1, 1 and 4. Reversal preserved slots. Duplicate bytes shared a slot. Conflicts stopped planning. Both older single-scan stores retained their headers and complete axes. | A plan assigns addresses. It cannot certify completed writes. The older field comparisons covered selected pixels. No multi-source writer or publication has passed. |
+
+**Clean export check · 29 December.** Ran `"$PY" -m unittest discover -v` from a temporary `git archive` export of `7d000b0c1fc6f37e07ff29794bb234351fa1cd35` with the [same six originals and settings](runs/2026-12-29-group.md#commands-and-settings). The import resolved inside the export. All 22 tests passed in 226.175 seconds without skips. The daylight comparison again matched every packed code and stayed within one float32 ULP. The [source-only pair check](REAL-DATA.md#prepared-timestep-checks) is separate from software acceptance.
+
+The [last run ledger](runs/2026-12-29-group.csv) recorded **11 passes and 14 unrun** across 25 cases. The [current template](acceptance.csv) adds **PREPARED** as a separate unrun case. Across the 26 cases, 11 have earlier evidence and 15 remain unrun. Keep the earlier snapshots intact. For the next run copy the current template and carry forward unchanged results by `case_id` with their evidence. PREPARED covers a timestep with 16 band pairs. PAIR-01 covers a derived two-band difference.
+
+### What changed after GROUP
+
+Every prepared timestep must have 16 matched CMI and DQF pairs on the requested domain. The catalogue must supply the evidence for admission. The reopened Zarr must agree with the selected revisions, grid, time and all 32 fields. Preserve original observations, missing values, flags and exclusion reasons independently. A failed write stays incomplete.
+
+Start with the [daylight control](REAL-DATA.md#prepared-timestep-checks). Row 681 has 16 pairs at column 4501 and 15 at 4502. Both cells belong to the same revision. The [legacy CSV examples](REAL-DATA.md#legacy-csv-observations) show why field presence, reported means and row counts cannot decide this question.
+
+### Recommended next discussion
+
+1. **Review the existing paths for parsimony.** Trace one actual scan through discovery, inspection, selection, planning, writing and reading. Use the [caller review](GOES-refactor-framework.md#parsimony-in-the-current-checkout) for both legacy and new code. Identify which functions or classes to keep, share, simplify or retire. Name the failure and regression test before proposing a new abstraction.
+2. **Propose the smallest catalogue change for PREPARED.** Specify how to bind measured joint counts to revision, band, grid, domain and rule, how to round-trip them through CSV and how to record unknown or excluded cases. Keep discovery cheap and avoid repeated full-scene reads. The representation and the first prepared output domain still need agreement. A catalogue-only test cannot close PREPARED.
+3. **Resolve recovery before implementing RESUME.** The first unfinished native write case is RESUME. Rebuilding the whole interrupted slot is the current recommendation. Reusing independently verified fields is an alternative. The researcher has yet to choose. Either way, replay must rewrite zero completed slots.
+4. **Then verify PUBLISH and PREPARED together.** Use disposable generations, interrupt after a field and after catalogue persistence, reverse discovery order, reopen independently and retain the previous generation on failure. Keep publication to production, hourly precedence, stricter DQF filters and changes to interpolation policy outside this decision.
+
+### Suggested new chat prompt
+
+> Read AGENTS.md and the current handoff in goesdatabuilder-docs/refactor/PLAN.md. Check the actual branch, HEAD and local changes. Review and discuss only. Trace G16-20240628-18 at row 681, columns 4501 and 4502 from catalogue evidence to the intended prepared Zarr. Apply the 16-pair rule and distinguish native preservation, prepared eligibility and verified completion. Challenge both legacy and new classes and functions. Show what to reuse, simplify or remove, the smallest adequate change, tests and remaining researcher decisions. Compare whole-slot recovery with verified partial reuse. Leave files, jobs, data and Git history unchanged until implementation is delegated.
 
 ## Previous handoff · M02 CATALOG
 
@@ -31,7 +63,7 @@
 
 ## Previous handoff · Baseline and M01
 
-**M01 passed for G16-20240628-18.** The [run record](runs/2026-12-29-m01.md) gives the source IDs, revision and change digest, settings, commands, numerical comparisons, injected failures and limitations. The [run ledger](runs/2026-12-29-m01.csv) has nine passing cases and 16 unrun. The [original ledger](acceptance.csv) remains the template. The [native example](../../README.md#one-native-scan) uses a separate local destination.
+**M01 passed for G16-20240628-18.** The [run record](runs/2026-12-29-m01.md) gives the source IDs, revision and change digest, settings, commands, numerical comparisons, injected failures and limitations. The [run ledger](runs/2026-12-29-m01.csv) has nine passing cases and 16 unrun. The [current template](acceptance.csv) includes the later PREPARED case. The [native example](../../README.md#one-native-scan) uses a separate local destination.
 
 | Topic | Current evidence |
 |---|---|
@@ -44,16 +76,16 @@
 
 ## Original review handoff · 29 December 2026
 
-**Next behaviour to review** — follow a real observation from its source to the existing geographic output. The first implementation candidate is a native round trip for one scan. The researcher has requested a design and real-data tests. Implementation awaits delegation.
+**Historical starting point.** The initial task was to follow a real observation from its source to the existing geographic output. The first implementation candidate was a native round trip for one scan.
 
 | What is known | Record |
 |---|---|
 | GOESDataBuilder baseline | [main at a002273](https://github.com/mickyals/goesdatabuilder/tree/a0022737df95203100331c26f4865531cc52710f) with [simplify](https://github.com/mickyals/goesdatabuilder/tree/db789f758547af4deac8d0f2d8604e9c16996dd5) and [testing](https://github.com/mickyals/goesdatabuilder/tree/eb8deb732c4275aa5555f2529cdad635651078f3) as comparison branches. Check the working tree before porting anything. |
 | Data | Real GOES-16 ABI-L2-MCMIPF observations from the [University of Toronto THREDDS catalogue](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/catalog.html). See [source checks](REAL-DATA.md). Six sources were independently verified across two grids and three storage groups. See [full-file checks](evidence/netcdf-audit.csv). |
-| Software | Static review only. The [25 software cases](acceptance.csv) start unrun. The source audit and arithmetic checks establish independent expectations. No native conversion, recovery, package test suite or benchmark has passed on their strength. |
+| Software | The original review started with 25 unrun cases. See the [earliest run copy](runs/2026-12-29-m01.csv) for their definitions. The source audit and arithmetic checks establish independent expectations. No native conversion, recovery, package test suite or benchmark has passed on their strength. |
 | First open decision | Confirm which source metadata must round-trip, whether point selection follows the proposed rule and who may change the derived quality policy. See the [decision table](GOES-refactor-framework.md#11-what-requires-a-decision). |
 
-## First review prompt
+## Original review prompt · historical
 
 > Read AGENTS.md and goesdatabuilder-docs/refactor/PLAN.md. Check the actual Git revision, branch and local changes. Review only. Trace G16-20240628-18 and its C13 value at row 638, column 2545 through discovery, catalogue, reading, grid resolution, quality handling and storage. Distinguish what exists from what is proposed. Compare with the 2017 grid and the real mixed C01 flags. Show one property, one statistic and one transformation. For each risk give a code location, evidence, a counterexample, the smallest adequate change and the decision owner. Keep files, production jobs and Git history untouched.
 
@@ -79,7 +111,7 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 |---|---|---|
 | Baseline | Check project instructions, actual callers and supported environment. Observe a real legacy read. Interrupt a disposable write. | BASE-01 to BASE-03 record real input, config, behaviour, lengths and any mismatch. A reproducible defect is a finding to preserve. |
 | M01 · One scan | Use the daylight file. Preserve 16 CMI and 16 DQF fields in native layout. Exercise a point reader independently. | READ, STORE, MEANING, COORDINATES, POINT and LEGACY. Reopen in a new process. A valid reading and a wrong address carrying the same DQF must be distinguished. |
-| M02 · Six scans | Plan compatible groups and slots. Tie publication to committed data and catalogue records. | CATALOG, GROUP, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
+| M02 · Six scans | Plan compatible groups and slots. Check prepared eligibility and tie publication to committed data and catalogue records. | CATALOG, GROUP, PREPARED, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
 | M03 · Queries | Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check named values, actual centres, inclusion masks and transferred bytes. |
 | M04 · Throughput | Freeze an additional real interval from the same catalogue and use authorised scratch destinations. | RATE and DRIFT. Matched 24-hour pilot and 168-hour measurement, including day and night. The six references cannot stand in for a time series. |
 | Derived work | Characterise quality and geometry early. Require a policy decision before changing published results. Test both input formats once M01 exists. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
@@ -88,7 +120,7 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 
 ## Records and authority
 
-The [root instructions](../../AGENTS.md) define the interaction. The [framework](GOES-refactor-framework.md) owns proposed guarantees. Keep accepted decisions in the existing project design record if present. Otherwise add a dated decision in the framework's decision section with the issue, alternatives, choice, consequences, owner and enforcing case. A proposal stays open until accepted.
+The [root instructions](../../AGENTS.md) define the interaction. The [framework](GOES-refactor-framework.md) distinguishes proposed guarantees from accepted decisions. Keep accepted decisions in the existing project design record if present. Otherwise add a dated decision in the framework's decision section with the issue, alternatives, choice, consequences, owner and enforcing case. A proposal stays open until accepted.
 
 This plan owns the current handoff. Update it after delegated work with the most recent evidence path, tested revision, unresolved findings and first unfinished behaviour. Keep prior history. Copy the ledger for a run and record results there. Keep large logs, full scenes, stores and private settings outside Git.
 

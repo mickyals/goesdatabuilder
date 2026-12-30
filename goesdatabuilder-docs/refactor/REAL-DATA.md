@@ -64,6 +64,66 @@ DQF-01 takes the daylight C01 triplet `mixed_1, mixed_2, mixed_3` from the contr
 
 PAIR-01 uses row 681, columns 4501 and 4502 in the daylight file. Keep the code 3 on the missing C15 measurement. The mean of paired C13 minus C15 values is 5.652893 K. The difference of independent available-band means is 4.454544 K. Check contributors and flags first, then the unrounded calculation from the control records. The six-decimal values are for display.
 
+## Prepared timestep checks
+
+**PREPARED is unrun.** The [16-pair rule](GOES-refactor-framework.md#prepared-timesteps) has independent source controls. The checks below still need an implementation that selects, writes and reopens a prepared dataset. Use the six originals and the [GROUP environment and cache variables](runs/2026-12-29-group.md#commands-and-settings).
+
+On 29 December 2026, direct NetCDF reads at the [manifest](goes16-point-checks.csv) addresses gave 16 pairs at each of the six Toronto points. The daylight case also supplies a positive and a negative example one column apart. Each test below uses just the indicated cells as its entire requested domain.
+
+| G16-20240628-18 domain | Direct source evidence | Expected prepared selection |
+|---|---|---|
+| Row 681, column 4501 | All 16 pairs present. C15 is 2314 with DQF 0. | Include this timestep. |
+| Row 681, column 4502 | 15 pairs present. C13 is 2422 with DQF 0. C15 is signed fill −1 with DQF 3. | Exclude this timestep for this domain. Retain the native C13, C15 mask and flag 3. |
+| Row 681, both columns | Each band has support at 4501. C15 has one jointly observed cell. | Include this timestep. Keep the missing value at 4502. |
+
+From the repository root, reproduce the single-cell counts independently of the library selector. The final column lists bands without a pair and their signed measurement and flag codes.
+
+```bash
+"$PY" - <<'PY'
+from netCDF4 import Dataset
+from tests.reference import verified_inventory
+
+for path, row in verified_inventory().items():
+    case = row["case_id"]
+    addresses = [(int(row["row_0"]), int(row["column_0"]))]
+    if case == "G16-20240628-18":
+        addresses += [(681, 4501), (681, 4502)]
+    with Dataset(path) as ds:
+        assert ds.id == row["observation_id"]
+        ds.set_auto_maskandscale(False)
+        for i, j in addresses:
+            missing = []
+            for b in range(1, 17):
+                c, q = ds[f"CMI_C{b:02d}"], ds[f"DQF_C{b:02d}"]
+                assert q.name in c.ancillary_variables.split()
+                x, flag = int(c[i, j]), int(q[i, j])
+                if x == c._FillValue or flag == q._FillValue or flag not in q.flag_values:
+                    missing.append((b, x, flag))
+            print(case, i, j, 16 - len(missing), missing)
+PY
+```
+
+For software acceptance, hold the requested grid, mask, source revisions and quality rule fixed.
+
+1. Independently count pairs in each domain using the original signed values. Compare exact per-band counts, keys and reasons before export and after CSV reload. Include the [2017 zero with DQF 2](#1-native-codes-and-navigation). Treat an unmeasured count as unknown. A measured count of zero is conclusive for that band and domain.
+2. Verify the complete selected revision set and all exclusions. In disposable copies remove one band row, duplicate another, substitute a full-disk count for a crop, and attach a DQF from another revision in separate trials. These cases must fail verification even when table sizes or array shapes look plausible.
+3. Interrupt a write after CMI and before its DQF, then repeat after catalogue persistence. Check [RESUME and PUBLISH](acceptance.csv) against a clean run. A partially written timestep with one observed cell must still fail completion. A faithfully copied all-fill field may be complete in native storage.
+4. Reopen the prepared candidate in a fresh process. Independently compare the catalogue and planned selection with all 32 arrays at every included time. Verify revision, grid, time bounds, masks, flag meanings, paired counts and complete block contents against the specified product. Require the previous generation to remain readable on failure.
+
+## Legacy CSV observations
+
+The researcher supplied four local CSVs in `~/Downloads`. They are optional context outside Git. The [CATALOG record](runs/2026-12-29-catalog.md#results) gives the original row counts. These files describe a different inventory from the six verified originals. The following read-only comparisons on 29 December 2026 establish CSV contents only.
+
+Group `band_statistics.csv` by `observation_id`. Of 109,209 IDs, 109,191 have 16 rows and 18 have 32 rows for 16 distinct bands. Every row reports `has_cmi=True`. For the examples below select a unique ID in `observations.csv` and count bands with a nonblank `mean_reflectance` or `mean_brightness_temp`. The legacy global quality file has no revision key. Never join it by row position.
+
+| GOES-16 observation ID | UTC archive hour | Reported means |
+|---|---|---|
+| `09620275-0659-4435-9978-647eaa2b904d` | 13 March 2019 00 | 0 of 16 |
+| `dea80fb2-aa27-45ab-8855-996cb58cff6f` | 22 November 2021 19 | 10 of 16, C07–C16 |
+| `3c31e389-8609-4cab-812a-97ddd1dd24d1` | 28 June 2024 18 | 16 of 16 |
+
+The suspected all-fill 2019 scan and the partially reported 2021 scan need their own verified originals to decide pixel support. Missing means alone cannot do so. The 2017 day 074 hour 09 GOES-16 entry in `validation_errors.csv` records `cannot convert float NaN to integer`. A failed extraction leaves support unknown. It cannot establish an absent observation. For competing hourly candidates, group `file_path` by parent directory. GOES-18 and GOES-19 each have two distinct IDs in 2025 day 205 hour 23. Preserve both until an explicit selection policy applies.
+
 ## Reporting
 
 Use the [plan](PLAN.md) to select cases. In a run copy of the ledger, supply the revision, exact command, environment, effective settings, case IDs and file evidence, result, deviations and next action. Use `pass`, `fail`, `blocked` or `unrun`. A missing required source blocks that case. Failed comparisons stay visible even when a later run succeeds. Only a run against the actual library can close a software case.
