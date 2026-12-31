@@ -1,10 +1,24 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M02 PUBLISH**
+**30 December 2026 · M03 native queries**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**M03 passed locally.** Working changes on `refactor/native-goes-zarr` from PUBLISH commit `ba611baa94c2af35e06d90466e5b55bca2e59b55`. SERIES, BOX, DOMAIN and READS passed on the [six originals](goes16-point-checks.csv) and the retained six-scan generation. The [ledger](runs/2026-12-30-queries.csv) has 18 passes and eight unrun cases. See the [run record](runs/2026-12-30-queries.md), [example](../../README.md#select-a-native-region-through-time), [decision](GOES-refactor-framework.md#orbital-slot-queries) and [protocol](REAL-DATA.md#orbital-slot-and-geographic-queries).
+
+**Reader contract.** `open_goes` opens a pinned slot as a lazy xarray dataset with a common native geometry and per-time platform, revision and group keys. East selects G16 before 7 April 2025 15:10 UTC and G19 thereafter by observation time. The handover check used controlled metadata. All six original files were G16. `select_geographic` accepts points or geographic bounds. Windows expose original row and column labels, two-dimensional latitude and longitude, and an inclusion mask. The original arrays, gaps and flags are preserved.
+
+**Distinguishing checks.** The requested Ontario window contained 100,266 centres out of 109,395 cells. Its first cell was outside the bounds. The Toronto point matched the corresponding slice through time. A reference midpoint first failed because of ellipsoid rounding. Retaining the literal radii fixed the control. Selecting only a measurement and flag originally lost the separate extent variables. The validated image bounds now travel with the scan axes. The [results](runs/2026-12-30-queries.md#regression-checks) cover 34 existing tests and eight new tests in separate runs.
+
+**Next discussion.** Each local open still hashes about 2.16 GB in this six-scan trial. The Toronto point and small box each read about 1.51 MB of science chunks for the six C13 pairs. Discuss the integrity cost and the intended backend before M04 RATE and DRIFT. That work requires a separate verified interval and authorised destinations. Full-file G18 and G19 comparisons, derived interpolation policy and production cutover remain open.
+
+### Start here
+
+Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [existing environment](runs/2026-12-29-group.md#commands-and-settings) and [M03 commands](runs/2026-12-30-queries.md#commands). Keep generation directories unchanged. All source data and scratch runs stay outside Git.
+
+## Previous handoff · M02 PUBLISH
 
 **Scope and revision.** Local POSIX publication on `refactor/native-goes-zarr` from PREPARED commit `2252501a36eacdeae4ca8204d1a21bcc5be6b8b6`. See the [accepted design](GOES-refactor-framework.md#local-publication), [usage](../../README.md#publish-a-local-collection), [protocol](REAL-DATA.md#local-publication-checks), [run record](runs/2026-12-30-publish.md) and [cumulative ledger](runs/2026-12-30-publish.csv). This is a disposable trial. No production destination or remote coordination is involved.
 
@@ -18,7 +32,7 @@
 
 **Next discussion.** Review M03 SERIES using the two real geometries, three storage groups and the existing point lookup. Keep observation times and gaps, revision keys, quality definitions, selected indices and actual centres visible. Establish how to measure read costs separately from opening and verifying the generation. BOX, DOMAIN and READS remain open. This trial makes no production release decision.
 
-### Start here
+### Earlier PUBLISH checkout instructions
 
 Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [existing environment](runs/2026-12-29-group.md#commands-and-settings). Keep source files and [disposable runs](runs/2026-12-30-publish.md#commands) outside Git.
 

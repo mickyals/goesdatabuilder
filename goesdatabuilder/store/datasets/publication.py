@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import netCDF4
@@ -13,8 +13,8 @@ import numpy as np
 import xarray as xr
 
 from goesdatabuilder.data.goes.multicloudcatalog import _disk_metadata
-from goesdatabuilder.data.goes.multicloudconstants import BRIGHTNESS_TEMP_BANDS
-from goesdatabuilder.data.goes.native import NATIVE_FIELDS, source_revision
+from goesdatabuilder.data.goes.multicloudconstants import BRIGHTNESS_TEMP_BANDS, VALID_ORBITAL_SLOTS
+from goesdatabuilder.data.goes.native import NATIVE_FIELDS, _axis, grid_id, source_revision
 
 from .native import _rename_time
 from .native_collection import (
@@ -199,3 +199,85 @@ def open_published_collection(
     dest = _current(Path(root).absolute())
     with open_prepared_collection(dest, chunks=chunks, decode_cf=decode_cf) as groups:
         yield dest, groups
+
+
+_EAST_SWITCH = np.datetime64("2025-04-07T15:10:00", "ns")
+
+
+def _orbital_view(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
+    """Select prepared revisions before combining decoded fields on one fixed grid."""
+    parts = []
+    for key, ds in groups.items():
+        # The original per-scan declarations survive even when the same
+        # satellite moves between slots. Never infer a slot from longitude.
+        headers = [json.loads(value)["global"] for value in ds.source_attributes.values]
+        if any(h.get("orbital_slot") not in VALID_ORBITAL_SLOTS for h in headers):
+            raise ValueError(f"Missing or invalid orbital slot in {key}")
+        keep = np.asarray([h["orbital_slot"] == slot for h in headers], dtype=bool)
+        if not keep.any():
+            continue
+        platform = np.asarray([h["platform_ID"] for h in headers])
+        if slot == "GOES-East":
+            keep &= platform == np.where(ds.time.values < _EAST_SWITCH, "G16", "G19")
+            # Keep an empty template only until a contributing scan exists.
+            if parts and not keep.any():
+                continue
+            if parts and not parts[0].sizes["time"]:
+                parts.clear()
+
+        grid = ds.attrs["grid_id"]
+        if grid_id(ds, ds) != grid or (parts and grid != parts[0].attrs["grid_id"]):
+            raise ValueError(f"Incompatible native geometry in {slot}. Inspect open_published_collection groups.")
+        # Keep the coordinates that apply to this view. Per-group ancillary
+        # metadata remains accessible through the pinned group_id(time).
+        coords = ["observation_id", "source_sha256", "dataset_name", "time_bounds", "goes_imager_projection"]
+        part = ds[[*NATIVE_FIELDS, *coords]].reset_coords(drop=True).set_coords(coords)
+        part = part.isel(time=np.flatnonzero(keep)).assign_coords(
+            platform_id=("time", platform[keep]), group_id=("time", np.repeat(key, keep.sum()))
+        )
+        for dim in ("x", "y"):
+            _, edges = _axis(ds, dim)
+            part[dim].attrs.update(
+                image_bounds=tuple(edges), scan_angle_step=ds[f"packed_{dim}"].encoding["scale_factor"]
+            )
+        for name in NATIVE_FIELDS:
+            field = part[name]
+            if parts and any(
+                field.attrs.get(k) != parts[0][name].attrs.get(k) for k in ("standard_name", "units", "cell_methods")
+            ):
+                raise ValueError(f"Incompatible decoded quantity in {slot}: {name}")
+            # A decoded result must never inherit the first source's packing.
+            field.encoding.clear()
+            field.attrs.pop("valid_range", None)
+        parts.append(part)
+    if not parts:
+        raise LookupError(f"No prepared observations for {slot}")
+
+    result = xr.concat(
+        parts,
+        dim="time",
+        data_vars="minimal",
+        coords="minimal",
+        join="exact",
+        compat="equals",
+        combine_attrs="drop_conflicts",
+    ).sortby("time")
+    result.attrs = {"orbital_slot": slot, "grid_id": parts[0].attrs["grid_id"]}
+    return result
+
+
+def open_goes(store: str | Path, *, orbital_slot: str) -> xr.Dataset:
+    """Open a published orbital slot as a lazy, decoded, time-ordered xarray dataset.
+
+    Use as a context manager and compute selections inside it. Opening verifies
+    the whole local generation. East follows G16 before 2025-04-07 15:10 UTC,
+    then G19, by observation time. A missing observation stays absent.
+    """
+    if orbital_slot not in VALID_ORBITAL_SLOTS:
+        raise ValueError(f"Unknown orbital slot: {orbital_slot}")
+    with ExitStack() as stack:
+        generation, groups = stack.enter_context(open_published_collection(store, chunks={}))
+        result = _orbital_view(groups, orbital_slot)
+        result.attrs["generation"] = str(generation)
+        result.set_close(stack.pop_all().close)
+        return result

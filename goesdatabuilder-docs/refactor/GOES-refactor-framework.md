@@ -338,7 +338,7 @@ B(s_k) = (g, k)     time_g[k] = t(s_k)     Z[g, f, k, i, j] = N[s_k, f, i, j]
 - **Space.** A collection can span several groups. An identical array shape does not establish geographic alignment. A change in flag definitions can also require a separate group on the same grid. Resolve native locations per geometry. Return a native window with a centre-inclusion mask for a geographic box. Test POINT, SERIES, BOX, DOMAIN and READS.
 - **Research choices.** Request a common spatial grid explicitly when needed. Nearest neighbour, bilinear interpolation in native coordinates and linear interpolation on a Delaunay triangulation are candidates with different contributors. Treat DQF categorically. Regularising time, filling gaps, filtering flags and fitting normalisation also require explicit choices. Test GRID-01, DQF-02 and EQUIV-01 for spatial derivations.
 
-Open decisions include precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover. The researcher retains authority over scientific meaning, architecture and release.
+The [East platform handover](#orbital-slot-queries) is settled. General precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover remain open. The researcher retains authority over scientific meaning, architecture and release.
 
 ### Prepared membership over native slots
 
@@ -364,6 +364,26 @@ For a generation `G`, record its name, the record format and the SHA-256 of its 
 For example, inserting G16-20240628-18 into a previously explicit gap moves G16-20240628-19 from physical slot 1 to slot 2. At (638, 2545) both DQF_C13 values are zero. A reader mixing a cached 19 UTC time with the new slot 1 would report 265.44 K where the source gives 230.84 K. The [publication trial](REAL-DATA.md#local-publication-checks) distinguishes the two readers.
 
 This guarantee assumes trusted, cooperating processes on one local POSIX filesystem. Verification protects against incomplete or inconsistent data. External edits, directory reuse, power loss, distributed locks, retention policies and production cutover require separate controls.
+
+### Orbital slot queries
+
+**30 December 2026 · Researcher decision.** Organise the research view by the source's orbital slot. Preserve the platform and revision of each observation. Keep original compatible storage groups underneath a single decoded xarray dataset. This avoids a new stored copy and a second catalogue of field definitions. See the [example](../../README.md#select-a-native-region-through-time) and [M03 controls](REAL-DATA.md#orbital-slot-and-geographic-queries).
+
+For a pinned generation, let `S` be its prepared revisions, `o(s)` the declared slot, `p(s)` the platform and `t(s)` the UTC observation instant. Select in increasing observation time. Never assign the period of a missing scan to either neighbour.
+
+```text
+H = 2025-04-07T15:10:00Z
+East(t) = G16 for t < H, G19 for t >= H
+S(q) = { s in S | o(s) = q and (q != GOES-East or p(s) = East(t(s))) }
+```
+
+This is the researcher's precedence rule for the [NOAA transition](https://ospo.noaa.gov/data/messages/2025/04/MSG_20250407_1510.html). It leaves both revisions in storage. A period without the designated platform stays empty. The same slot can have different platforms, and a single satellite can move between slots. In particular G16-20170228-00 belongs to Test. The other five references belong to East. Do not infer the grid origin from the nominal spacecraft location. The daylight file reports a subpoint longitude of −75.2° and a projection origin of −75°.
+
+**SERIES.** Require one verified geometry and compatible decoded quantities in the selected view. Keep the source axes ordered. Resolve a point once with `L(G, p)` from [section 3](#resolve-the-query-before-reading-the-value). Index all selected times with that address. Keep exact observation times, scan bounds and source keys. Resolve the original packing, valid range and flag dictionary by generation, group and field. Differences in the 2018 and 2024 DQF declarations preclude one common flag vocabulary. An incompatible geometry or physical quantity requires separate views.
+
+**BOX and DOMAIN.** Let `C_G(i,j) = (latitude, longitude)` be the inverse projection of a native centre and `B` the requested closed geographic rectangle. Keep the minimal native rectangle containing all centres for which `M(i,j) = [C_G(i,j) in B]`. Row and column labels retain the original indices. The mask, latitude and longitude use those two dimensions and are independent of time. For a crossing of the antimeridian, use longitudes on either side of the wrap. A box without centres has two empty spatial axes. Mask outside measurements and flags in the returned view only. Inside the region, keep each quantity's own missingness and flag. A point lookup reports geometry failures separately. No alternate pixel is substituted.
+
+**READS.** Keep verification of the published generation separate from reading a subset. Count encoded objects and ranges at the store boundary, decoded result bytes and the full integrity pass. Spatial selection never builds interpolation weights. A regular geographic target, contributor choices and derived flag policy remain separate decisions.
 
 ### Evidence and provenance
 

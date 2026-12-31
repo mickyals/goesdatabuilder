@@ -8,6 +8,7 @@ The [native refactor](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#c
 
 - **Build a native time series locally.** [Plan compatible groups](#plan-native-groups) and [build or resume a collection](#resume-a-native-collection) of ABI-L2-MCMIPF files. Open each group with xarray to select observation times on its original `(time, y, x)` grid. [Single-scan conversion and point lookup](#one-native-scan) are also available.
 - **Open eligible observations.** The [full-disk catalogue](#measure-full-disk-support-and-daylight) measures all 16 measurement and quality pairs. [Prepared views](#open-a-prepared-collection) select eligible times over the same native arrays. [Local publication](#publish-a-local-collection) lets readers keep one verified generation open during an update.
+- **Query an orbital slot.** [Select a time interval, point or geographic box](#select-a-native-region-through-time) on the original geostationary grid. Read actual pixel centres, source identities and flags alongside the measurements.
 - **Create a regular latitude–longitude grid.** The existing [geographic pipeline](#geographic-pipeline-architecture) produces interpolated output separately. Native storage requires no regridding.
 
 ### Geographic pipeline features
@@ -40,7 +41,7 @@ GeostationaryRegridder ---- Delaunay triangulation, barycentric weights, DQF pro
 GOESZarrStore ---- CF-compliant Zarr V3 with region groups, band arrays, provenance
 ```
 
-Each pipeline run processes one orbital slot (GOES-East, GOES-West, etc.) because each satellite has a different sub-satellite longitude, producing different geostationary projections and Delaunay triangulations. The orchestrator auto-detects the orbital slot from the loaded data and validates it against the store config.
+Each geographic pipeline run processes one orbital slot (GOES-East, GOES-West, etc.). Several satellites can serve the same slot over time. The scan axes and declared projection determine which observations share a native grid.
 
 ### Core Components
 
@@ -273,6 +274,30 @@ with open_published_collection(root) as (generation, groups):
 Publication reopens all native fields and their sources, compares signed codes, declarations and support with the stored data and catalogue, and records the exact verified prepared index. Only then does it replace `CURRENT.json`. Each open resolves that file once. Use the returned directory for catalogue, manifest and decision reads. Compute lazy results inside the context. As with prepared reads, the initial integrity check reads the entire encoded collection.
 
 Treat verified generations as immutable. For the next inventory use a fresh name in the same root. Keep earlier directories for existing readers. If interrupted before the switch, retry publication with the same inputs. If an error occurs after replacement, check which generation opens and retry with the intended name. The [local protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#local-publication) assumes cooperating processes and provides no remote coordination or automatic removal of old data.
+
+### Select a native region through time
+
+Use the published `root` above. The example assumes the [six reference observations](goesdatabuilder-docs/refactor/goes16-point-checks.csv). Open once and compute results inside the context. Each open verifies the entire encoded generation before exposing Dask arrays.
+
+```python
+from goesdatabuilder import open_goes, select_geographic
+
+with open_goes(root, orbital_slot="GOES-East") as east:
+    june = east.sel(time=slice("2024-06-01", "2024-06-30"))
+    volume = select_geographic(june, latitude=(42, 50), longitude=(-85, -74))
+    print(volume.CMI_C13.dims)                 # ('time', 'row', 'column')
+    print(volume.in_region.sum().item())       # 100266 centres per scan
+    image = volume.CMI_C13.isel(time=1).compute()
+    series = volume.CMI_C13.sel(row=638, column=2545).compute()
+    point = select_geographic(june, latitude=43.65, longitude=-79.38)
+    print(point[["CMI_C13", "DQF_C13"]].compute())
+```
+
+The three June observations are at about 04:05, 18:05 and 19:05 UTC on June 28. Time selection uses the original observation instants. A time slice with no observations stays empty. East selects G16 before 7 April 2025 15:10 UTC and G19 from that instant, without filling gaps. Use `open_published_collection` to inspect prepared groups independently of the handover.
+
+- **Box.** Supply inclusive (south, north) and (west, east) bounds in degrees. West greater than east crosses the antimeridian. `latitude(row, column)` and `longitude(row, column)` locate the actual centres. `.sel(row=..., column=...)` uses zero-based original file indices. `.isel(row=0, column=0)` takes the first cell in this window. Here that is native (443, 2322), outside the region. Measurements and flags are masked there. Check `in_region` to distinguish geographic exclusion from source missingness.
+- **Point.** Scalars select the nearest visible centre on each scan axis. Compare `query_latitude` and `query_longitude` with the returned `latitude` and `longitude`. A missing measurement retains its observed flag. `selection_status` describes the geometry and can be `selected`, `empty_box`, `ambiguous_tie`, `outside_coverage` or `beyond_limb`. A failed point lookup has no science variables.
+- **Definitions.** Each time carries its platform, observation ID, revision digest and group key. Only common declarations apply across groups. For exact packing and flag meanings, open the pinned path `Path(east.attrs["generation"]) / "groups" / f"{east.group_id.isel(time=0).item()}.zarr"` with `xr.open_zarr(..., decode_cf=False, consolidated=False, chunks=None)` for the corresponding time. See the [query contract](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#orbital-slot-queries).
 
 ### Pipeline Usage
 
