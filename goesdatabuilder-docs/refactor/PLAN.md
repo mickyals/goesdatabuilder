@@ -1,10 +1,22 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M03.5 architectural consolidation**
+**30 December 2026 · M04.1 indexed local publication**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**M04.1 · Working tree on `refactor/native-goes-zarr` from `c569257c02cc6d62b0befbbf35b9a562e84fc64b`.** The [indexed publication](GOES-refactor-framework.md#indexed-publication) separates building and preparing native scans from sample retrieval. The local publisher captures digests during its existing checks, independently verifies the originals and seals one index with the generation. A [time slice at open](../../README.md#select-a-native-region-through-time) limits the selected scans before building the lazy arrays. The reader verifies the encoded objects it uses, including delayed reads. Format 1 keeps its full preflight.
+
+**Local checks.** The [six original scans](goes16-point-checks.csv) produced 192 field writes and zero on replay. All 59 tests passed across four batches. The independent packed and decoded audit matched 5,648,596,992 codes and masks across all six originals. Two readers retained their previous generation through the retried switch. Compared with the previous six-scan generation, only `index.bin` and `verified.json` differed. The exact G16-20240628-18 midpoint open read 217,890 Zarr bytes and 118,584 index bytes, plus the pointer and seal. Computing the Toronto C13 pair used two science chunks. Computing an empty point or box used none. Substituting the neighbouring DQF_C01 chunk would turn 2 into 0. It now fails verification. See the [run record](runs/2026-12-30-index.md), [controls](runs/2026-12-30-index.md#failures-and-controls) and [protocol](REAL-DATA.md#indexed-publication-checks).
+
+**Next discussion.** The [ledger](runs/2026-12-30-index.csv) retains 18 passes and eight unrun cases. Agree on the longer verified interval, backend and measurement boundaries before RATE and DRIFT. Report construction, verification, opening, retrieval and reductions separately. The local request counts establish neither archive throughput nor remote performance. No production switch, sampling policy, YAML interface, sharding or codec comparison was part of this trial.
+
+### Start here
+
+Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [current commands](runs/2026-12-30-index.md#commands). Commands in older records refer to their own revisions.
+
+## Previous handoff · M03.5
 
 **M03.5 · Working tree on `refactor/native-goes-zarr` from `e803ccf901ec286956fea2abeae2e7c092121921`.** The [decision](GOES-refactor-framework.md#architectural-consolidation) retires the append pipeline, generic store builder, configuration hierarchy and observation and regridding wrappers. Use the [migration guide](../migration.md) to find the replacement for each operation. The [representation invariants](GOES-refactor-framework.md#representation-invariants) specify what the stored arrays, revision keys, catalogue, planned slots, selections and interpolation contributors must mean.
 
@@ -13,10 +25,6 @@
 **Distinguishing checks.** The historical reader recovered the original regional product made with the previous writer. A same-shape interpolation trial exposed a coordinate-name collision. Distinct target axes now preserve the source centres. The RGB display now draws the supplied geography, including the northern first row of the Toronto window. See the [failures and corrections](runs/2026-12-30-consolidation.md#failures-and-corrections).
 
 **Next discussion.** Review the interface and evidence before M04. Opening a generation still reads all encoded commitments. Agree on the backend and integrity requirements before measuring RATE or DRIFT on a separate verified interval. Full-file checks for G18 and G19, derived product policy and production release remain open. Multiple incompatible geometries still require separate group views.
-
-### Start here
-
-Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [current commands](runs/2026-12-30-consolidation.md#commands). Commands in older records refer to their own revisions.
 
 ## Previous handoff · M03
 

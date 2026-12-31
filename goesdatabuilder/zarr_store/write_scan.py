@@ -62,6 +62,9 @@ def _create_fields(group: zarr.Group, fields: dict, count: int) -> None:
             dimension_names=["time", "y", "x"],
             chunks=(1, min(452, ny), min(452, nx)),
             shards=None,
+            filters=(),
+            serializer=zarr.codecs.BytesCodec(endian="little"),
+            compressors=(zarr.codecs.ZstdCodec(level=0, checksum=False),),
             fill_value=0,
         )
 

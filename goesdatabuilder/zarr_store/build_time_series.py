@@ -25,6 +25,7 @@ from goesdatabuilder.observation_catalog import (
     inspect_packed_scan,
 )
 
+from .publication_index import IndexWriter
 from .write_scan import _check_destination, _create_fields, _field_definitions, _metadata, _write_field
 
 type Inventory = Mapping[str, str | Path | None]
@@ -189,7 +190,7 @@ def _sync(path: Path) -> None:
         os.close(fd)
 
 
-def _seal_tree(root: Path, *, sync: bool = False) -> str:
+def _seal_tree(root: Path, *, sync: bool = False, capture: dict[str, bytes] | None = None) -> str:
     """Digest relative keys and stored bytes. Keep immutable headers separate from slot chunks."""
 
     def fail(error: OSError) -> None:
@@ -203,8 +204,12 @@ def _seal_tree(root: Path, *, sync: bool = False) -> str:
         for name in sorted(files):
             file = path / name
             with file.open("rb") as stream:
-                digest.update(file.relative_to(root).as_posix().encode() + b"\0")
-                digest.update(hashlib.file_digest(stream, "sha256").digest())
+                key = file.relative_to(root).as_posix()
+                content = hashlib.file_digest(stream, "sha256").digest()
+                digest.update(key.encode() + b"\0")
+                digest.update(content)
+                if capture is not None:
+                    capture[key] = content
                 if sync:
                     os.fsync(stream.fileno())
         if sync:
@@ -212,16 +217,19 @@ def _seal_tree(root: Path, *, sync: bool = False) -> str:
     return digest.hexdigest()
 
 
-def _slot_digest(group: Path, slot: int, *, sync: bool = False) -> str:
+def _slot_digest(group: Path, slot: int, *, sync: bool = False, index: IndexWriter | None = None) -> str:
     chunks = {}
+    fields = {}
     for name in NATIVE_FIELDS:
         root = group / name / "c" / str(slot)
         if not root.is_dir():
             raise ValueError(f"Missing chunks for {name} at slot {slot}")
-        chunks[name] = _seal_tree(root, sync=sync)
+        chunks[name] = _seal_tree(root, sync=sync, capture=fields.setdefault(name, {}) if index else None)
         if sync:
             _sync(root.parent)
             _sync(root.parent.parent)
+    if index is not None:
+        index.add_slot(group.stem, slot, fields)
     return fingerprint(chunks)
 
 
@@ -256,6 +264,11 @@ def _initialize(dest: Path, plan: dict, headers: dict[str, _ScanHeader]) -> None
                 combine_attrs="identical",
             )
             metadata.attrs = {"grid_id": plan["slots"][members[0]]["grid"], "group_id": group}
+            # A bounded time selection must not decompress the entire history
+            # of a coordinate or all per-scan source declarations.
+            for var in metadata.variables.values():
+                if "time" in var.dims:
+                    var.encoding["chunks"] = tuple(min(128, n) if dim == "time" else n for dim, n in var.sizes.items())
             metadata.to_zarr(path, mode="w-", zarr_format=3, consolidated=False)
             with xr.open_zarr(path, decode_cf=False, consolidated=False, chunks=None) as stored:
                 xr.testing.assert_equal(metadata, stored)
@@ -425,7 +438,9 @@ def _check_plan(plan: dict) -> None:
         raise ValueError("Missing native binding")
 
 
-def _preflight(dest: Path, expected: dict | None = None) -> tuple[dict, dict, list]:
+def _preflight(
+    dest: Path, expected: dict | None = None, *, index: IndexWriter | None = None
+) -> tuple[dict, dict, list]:
     """Check the frozen layout and every existing receipt before writing or reading."""
     if any(path.is_symlink() or (path.is_file() and path.stat().st_nlink != 1) for path in dest.rglob("*")):
         raise ValueError("Unexpected link inside native collection")
@@ -447,7 +462,7 @@ def _preflight(dest: Path, expected: dict | None = None) -> tuple[dict, dict, li
         raise ValueError("Missing collection component")
     if any(p.stem not in plan["slots"] or p.suffix not in {".json", ".partial"} for p in (dest / "complete").iterdir()):
         raise ValueError("Unexpected completion record")
-    if _seal_tree(dest / "groups") != manifest["layout"]:
+    if _seal_tree(dest / "groups", capture=index.layout if index else None) != manifest["layout"]:
         raise ValueError("Native collection layout or metadata changed")
     pending = []
     receipts = {}
@@ -459,7 +474,7 @@ def _preflight(dest: Path, expected: dict | None = None) -> tuple[dict, dict, li
             binding = {"source_sha256": digest, "group": group, "slot": slot, "layout": manifest["layout"]}
             if marker.exists():
                 receipt = json.loads(marker.read_text())
-                if receipt != dict(binding, catalog=_seal_tree(catalog), chunks=_slot_digest(path, slot)):
+                if receipt != dict(binding, catalog=_seal_tree(catalog), chunks=_slot_digest(path, slot, index=index)):
                     raise ValueError(f"Invalid completion evidence for {digest}")
                 receipts[digest] = receipt
             else:

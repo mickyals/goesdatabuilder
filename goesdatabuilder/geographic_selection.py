@@ -258,6 +258,12 @@ def select_geographic(
         raise ValueError("Expected a native full-disk dataset from open_goes")
     if ds.attrs.get("grid_id") != grid_id(ds, ds):
         raise ValueError("Expected the full native grid in file order")
+    if ds.sizes.get("time") == 0:
+        # An empty Dask slice can still depend on the first source chunk.
+        ds = ds.copy(deep=False)
+        for var in ds.variables.values():
+            if "time" in var.dims and var.chunks is not None:
+                var.data = np.empty(var.shape, dtype=var.dtype)
     if np.isscalar(latitude) and np.isscalar(longitude):
         location = _point_location(ds, "goes_imager_projection", latitude, longitude)
         result = ds.assign_coords(query_latitude=latitude, query_longitude=longitude)

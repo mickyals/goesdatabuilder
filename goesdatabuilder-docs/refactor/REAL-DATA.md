@@ -202,6 +202,16 @@ Use the same six verified originals and the previously published six-scan genera
 
 Retain the prior ledger results for cases whose full protocol was not repeated. Report any failed controls and their corrections separately.
 
+## Indexed publication checks
+
+Follow the [offline commands](runs/2026-12-30-index.md#commands) with the six pinned originals, a new local POSIX root and a disposable copy of the previous five-scan generation. The archive and retained publications stay unchanged.
+
+1. Build and prepare all six. Replay and check the write count. Keep the index out of construction. Verify the native codec metadata in every group. Reject a self-consistent catalogue with false support before installing a publication index.
+2. Stop before pointer replacement, inspect the seal and retry. Repeat the [pinned reader controls](#local-publication-checks). Compare packed and decoded groups independently against every original. Repeat [SERIES, BOX, DOMAIN and READS](#orbital-slot-and-geographic-queries), including the different 2017 geometry.
+3. Pass the original midpoint of G16-20240628-18 as both bounds. Check the revision, platform, group and Toronto pair. Trace data, Zarr metadata and index requests separately. Exclude a full commitment scan and per-scan source JSON reads from that open. Check the June interval and the 05:00 through 17:59 UTC gap on 28 June both at open and through xarray selection. Compute the empty point and box with zero science reads.
+4. After opening, simulate a missing, changed or neighbouring DQF_C01 chunk at (401, 2151). Check against the original flag 2 and the same in-chunk position at column 1699 with flag 0. Reject each fault. Remove a metadata object from a read and truncate a private index copy. Exercise equal keys across page boundaries separately with integer addresses.
+5. Compute C13 sum, mean, maximum and argmax together at Toronto for the three June instants. Compare with the independent point records and count physical reads. These tests establish correctness and request counts on this backend. RATE and DRIFT require a separate verified interval.
+
 ## Reporting
 
 Use the [plan](PLAN.md) to select cases. In a run copy of the ledger, supply the revision, exact command, environment, effective settings, case IDs and file evidence, result, deviations and next action. Use `pass`, `fail`, `blocked` or `unrun`. A missing required source blocks that case. Failed comparisons stay visible even when a later run succeeds. Only a run against the actual library can close a software case.

@@ -15,12 +15,27 @@ import zarr.storage._local as local
 
 from goesdatabuilder import geographic_selection, open_goes, read_native_point, select_geographic
 from goesdatabuilder.abi_netcdf import NATIVE_FIELDS
+from goesdatabuilder.zarr_store import publication_index
 from goesdatabuilder.zarr_store.open_time_series import _orbital_view
 from tests.reference import EVIDENCE, records, verified_inventory
 
 POINT = {"latitude": 43.65, "longitude": -79.38}
 BOX = {"latitude": (43.60, 43.70), "longitude": (-79.45, -79.30)}
 PAIR = ["CMI_C13", "DQF_C13"]
+
+
+@contextmanager
+def index_reads():
+    """Count all requested page bytes, including repeated lookups."""
+    pages = []
+    read = publication_index._read
+
+    def count(path, ref):
+        pages.append(ref[1])
+        return read(path, ref)
+
+    with patch.object(publication_index, "_read", count):
+        yield pages
 
 
 @contextmanager
@@ -56,10 +71,11 @@ class Queries(unittest.TestCase):
 
         for slot in cls.by_slot:
             hashed = []
-            with reads() as opened, patch.object(hashlib, "file_digest", account):
+            with reads() as opened, index_reads() as pages, patch.object(hashlib, "file_digest", account):
                 view = open_goes(os.environ["M03_ROOT"], orbital_slot=slot)
             cls.addClassCleanup(view.close)
-            print(slot, "integrity files/bytes", len(hashed), sum(hashed))
+            print(slot, "whole-file hashes/bytes", len(hashed), sum(hashed))
+            print(slot, "index pages/bytes at open", len(pages), sum(pages))
             print(slot, "Zarr open requests/bytes", len(opened), sum(n for _, _, n in opened))
             cls.views[slot] = view
         cls.east = cls.views["GOES-East"]
@@ -91,6 +107,7 @@ class Queries(unittest.TestCase):
             for name, query in (("point", POINT), ("box", BOX)):
                 with (
                     reads() as requests,
+                    index_reads() as pages,
                     patch.object(
                         geographic_selection, "_projection", wraps=geographic_selection._projection
                     ) as navigations,
@@ -100,6 +117,7 @@ class Queries(unittest.TestCase):
                     self.assertIsNotNone(subset.CMI_C13.chunks)
                     selected = subset[PAIR].load()
                 actual = [p for p, _, _ in requests if p.parts[-5] in NATIVE_FIELDS]
+                print(slot, name, "index pages/bytes", len(pages), sum(pages))
                 self.assertCountEqual(actual, expected)
                 for path, interval, n in requests:
                     self.assertIsNone(interval)

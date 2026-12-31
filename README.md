@@ -12,13 +12,12 @@ python -m pip install .
 
 ## Select a native region through time
 
-Start with a [published root](#publish-a-local-collection). This example uses the [six verified scans](goesdatabuilder-docs/refactor/goes16-point-checks.csv). Each open checks the full encoded generation, so keep the dataset open while computing related queries.
+Start with a [published root](#publish-a-local-collection). This example uses the [six verified scans](goesdatabuilder-docs/refactor/goes16-point-checks.csv). Supply an inclusive UTC time slice when opening an indexed publication to limit the groups, coordinates and lazy arrays constructed for the query. Omit it to open the complete timeline and use ordinary xarray selections such as `east.sel(time="2024-06")`.
 
 ```python
 from goesdatabuilder import open_goes, select_geographic
 
-with open_goes(root, orbital_slot="GOES-East") as east:
-    june = east.sel(time=slice("2024-06-01", "2024-06-30"))
+with open_goes(root, orbital_slot="GOES-East", time=slice("2024-06-01", "2024-06-30")) as june:
     volume = select_geographic(june, latitude=(42, 50), longitude=(-85, -74))
     print(volume.CMI_C13.dims)            # ('time', 'row', 'column')
     print(volume.in_region.sum().item())  # 100266 centres per scan
@@ -111,9 +110,11 @@ from goesdatabuilder import publish_generation
 publish_generation(root, name, sources=sources)
 ```
 
+Construction and preparation require no sample queries. New local publications add one [index file](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#indexed-publication) to the generation. Its time records locate the scans. Its digests check the Zarr metadata and encoded chunks that each query reads, including delayed computations. Missing, damaged or misplaced science chunks raise an error. Older publications still use a full integrity check at open.
+
 Publication independently checks the packed arrays, declarations, support and catalogue against the originals before switching `CURRENT.json`. Keep verified generations immutable and available to previous readers. Use a new name for a changed inventory. See the [publication protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#local-publication).
 
-Use `open_published_groups(root)` as a context manager to inspect the pinned directory and prepared groups without orbital precedence. A single orbital view requires a common native geometry and compatible decoded quantities. Use the groups separately when those differ.
+A direct filesystem or `xr.open_zarr` read bypasses these checks and can include excluded scans. Use `open_published_groups(root)` as a context manager to inspect the pinned directory and prepared groups without orbital precedence. A single orbital view requires a common native geometry and compatible decoded quantities. Use the groups separately when those differ.
 
 ### One native scan
 

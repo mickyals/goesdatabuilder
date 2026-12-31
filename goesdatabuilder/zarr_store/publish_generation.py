@@ -1,10 +1,12 @@
 """Publish a verified native generation on a bounded local POSIX filesystem."""
 
+import filecmp
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import netCDF4
 import numpy as np
@@ -29,6 +31,7 @@ from .build_time_series import (
     _sync,
     _write_json,
 )
+from .publication_index import IndexWriter, read_index
 from .write_scan import _rename_time
 
 
@@ -51,7 +54,7 @@ def _record(dest: Path) -> dict:
     return {"format": 1, "generation": dest.name, "prepared_sha256": hashlib.sha256(index.read_bytes()).hexdigest()}
 
 
-def _current(root: Path) -> Path:
+def _current(root: Path) -> tuple[Path, dict | None]:
     """Read the pointer exactly once. Subsequent opens use only this physical path."""
     path = root / "CURRENT.json"
     if path.is_symlink() or not path.is_file():
@@ -61,9 +64,13 @@ def _current(root: Path) -> Path:
         raise ValueError("Invalid publication pointer")
     dest = _generation(root, record.get("generation"))
     seal = dest / "verified.json"
-    if record != _record(dest) or seal.is_symlink() or not seal.is_file() or json.loads(seal.read_bytes()) != record:
+    if seal.is_symlink() or not seal.is_file() or json.loads(seal.read_bytes()) != record:
         raise ValueError("Published generation differs from its verification record")
-    return dest
+    if record.get("format") == 2 and "index" in record:
+        return dest, read_index(dest, record)
+    if record != _record(dest):
+        raise ValueError("Published generation differs from its verification record")
+    return dest, None
 
 
 def _check_chunks(path: Path, group: xr.Dataset) -> None:
@@ -153,15 +160,28 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
     dest = _generation(root, generation)
     current = root / "CURRENT.json"
     seal = dest / "verified.json"
-    with _coordinator(root), _coordinator(dest):
-        previous = _current(root) if current.exists() or current.is_symlink() else None
-        record = _record(dest)
+    with _coordinator(root), _coordinator(dest), TemporaryDirectory(dir=dest.parent, prefix=".index-") as tmp:
+        previous = _current(root)[0] if current.exists() or current.is_symlink() else None
+        prepared = _record(dest)
         headers = {}
         plan = _plan(sources, None, headers)
-        manifest, receipts, _ = _preflight(dest, plan)
-        decisions = _check_membership(dest, manifest, receipts)
-        if seal.exists() and json.loads(seal.read_bytes()) != record:
-            raise ValueError("Verified generation changed")
+        # Build the lookup file only when publishing. Capture the very bytes
+        # checked against the receipts, including chunks whose contents are zero.
+        existing = json.loads(seal.read_bytes()) if seal.exists() else None
+        indexed = existing is None or existing.get("format") == 2
+        staged = Path(tmp) / "index.bin"
+        record = prepared
+        with staged.open("xb") as stream:
+            writer = IndexWriter(stream) if indexed else None
+            manifest, receipts, _ = _preflight(dest, plan, index=writer)
+            decisions = _check_membership(dest, manifest, receipts)
+            if writer is not None:
+                reference = writer.finish(plan, decisions, headers, prepared["prepared_sha256"])
+                record = dict(prepared, format=2, index=list(reference))
+        index = dest / "index.bin"
+        if existing is not None:
+            if existing != record or (indexed and not filecmp.cmp(staged, index, shallow=False)):
+                raise ValueError("Verified generation changed")
         if previous == dest:
             _sync(root)
             return dest
@@ -176,9 +196,11 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
                     eligible = _verify_slot(group, slot, digest, headers[digest], dest)
                     if eligible != (decisions[digest]["status"] == "eligible"):
                         raise ValueError(f"Prepared selection differs from source support for {digest}")
-        if _record(dest) != record:
+        if _record(dest) != prepared:
             raise ValueError("Prepared membership changed during verification")
-        if not seal.exists():
+        if existing is None:
+            _sync(staged)
+            staged.replace(index)
             _write_json(seal, record)
         _sync(dest)
         _sync(dest.parent)

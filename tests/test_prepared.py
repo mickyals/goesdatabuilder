@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from collections import Counter
@@ -63,6 +64,7 @@ class Prepared(unittest.TestCase):
             build_time_series(dict(reversed(cls.inventory.items())), cls.root, prepare=True, expected=cls.plan)
 
     def test_view_and_aliases(self):
+        self.assertFalse((self.root / "index.bin").exists())
         self.assertEqual(self.plan["inventory"], {DAYLIGHT: self.digest, "alias": self.digest, "gap": None})
         self.assertEqual(self.plan["groups"], {self.group: [self.digest]})
         self.assertEqual(
@@ -158,6 +160,7 @@ class Prepared(unittest.TestCase):
                     self.assertEqual(groups[self.group].sizes["time"], 0)
                 with self.assertRaisesRegex(ValueError, "catalogue differs"):
                     publish_generation(self.publication, "candidate", sources=self.inventory)
+                self.assertFalse((self.root / "index.bin").exists())
                 self.assertFalse((self.root / "verified.json").exists())
                 self.assertFalse((self.publication / "CURRENT.json").exists())
 
@@ -196,3 +199,15 @@ class Prepared(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verification record"):
             with open_published_groups(self.publication):
                 self.fail("opened an unverified generation")
+
+    def test_publish_index_after_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "generations" / "trial"
+            shutil.copytree(self.root, dest)
+            self.assertEqual(publish_generation(root, "trial", sources=self.inventory), dest)
+            self.assertTrue((dest / "index.bin").is_file())
+            self.assertEqual((root / "CURRENT.json").read_bytes(), (dest / "verified.json").read_bytes())
+            with open_published_groups(root) as (pinned, groups):
+                self.assertEqual(pinned, dest)
+                self.assertEqual(groups[self.group].source_sha256.values.tolist(), [self.digest])
