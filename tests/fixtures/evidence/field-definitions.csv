@@ -1,0 +1,97 @@
+storage_group,grid_group,field,signed_storage,signed_fill,unit,unsigned_attribute,scale_factor,add_offset,valid_range,cell_methods,flag_values,flag_meanings,standard_name,ancillary_variables
+1,1,CMI_C01,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C01
+1,1,CMI_C02,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: sum (interval: 0.000014 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C02
+1,1,CMI_C03,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C03
+1,1,CMI_C04,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C04
+1,1,CMI_C05,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C05
+1,1,CMI_C06,int16,-1,1,true,0.00024419999681413174,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C06
+1,1,CMI_C07,int16,-1,K,true,0.013846670277416706,173.14999389648438,0 16383,t: point area: point,,,toa_brightness_temperature,DQF_C07
+1,1,CMI_C08,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C08
+1,1,CMI_C09,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C09
+1,1,CMI_C10,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C10
+1,1,CMI_C11,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C11
+1,1,CMI_C12,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C12
+1,1,CMI_C13,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C13
+1,1,CMI_C14,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C14
+1,1,CMI_C15,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C15
+1,1,CMI_C16,int16,-1,K,true,0.039316240698099136,173.14999389648438,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C16
+1,1,DQF_C01,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C02,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C03,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C04,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C05,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C06,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C07,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C08,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C09,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C10,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C11,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C12,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C13,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C14,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C15,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+1,1,DQF_C16,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,CMI_C01,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C01
+2,2,CMI_C02,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000014 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C02
+2,2,CMI_C03,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C03
+2,2,CMI_C04,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C04
+2,2,CMI_C05,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C05
+2,2,CMI_C06,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C06
+2,2,CMI_C07,int16,-1,K,true,0.013096179813146591,197.30999755859375,0 16383,t: point area: point,,,toa_brightness_temperature,DQF_C07
+2,2,CMI_C08,int16,-1,K,true,0.042249858379364014,138.0500030517578,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C08
+2,2,CMI_C09,int16,-1,K,true,0.042339108884334564,137.6999969482422,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C09
+2,2,CMI_C10,int16,-1,K,true,0.04988918825984001,126.91000366210938,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C10
+2,2,CMI_C11,int16,-1,K,true,0.05216431990265846,127.69000244140625,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C11
+2,2,CMI_C12,int16,-1,K,true,0.047270338982343674,117.48999786376953,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C12
+2,2,CMI_C13,int16,-1,K,true,0.06145332008600235,89.62000274658203,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C13
+2,2,CMI_C14,int16,-1,K,true,0.059850748628377914,96.19000244140625,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C14
+2,2,CMI_C15,int16,-1,K,true,0.05956082046031952,97.37999725341797,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C15
+2,2,CMI_C16,int16,-1,K,true,0.055081531405448914,92.69999694824219,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C16
+2,2,DQF_C01,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C02,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C03,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C04,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C05,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C06,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C07,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C08,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C09,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C10,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C11,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C12,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C13,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C14,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C15,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+2,2,DQF_C16,int8,-1,1,true,,,0 3,,0 1 2 3,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf,status_flag,
+3,2,CMI_C01,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C01
+3,2,CMI_C02,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000014 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C02
+3,2,CMI_C03,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C03
+3,2,CMI_C04,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C04
+3,2,CMI_C05,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: sum (interval: 0.000028 rad),,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C05
+3,2,CMI_C06,int16,-1,1,true,0.00031746001332066953,0.0,0 4095,t: point area: point,,,toa_lambertian_equivalent_albedo_multiplied_by_cosine_solar_zenith_angle,DQF_C06
+3,2,CMI_C07,int16,-1,K,true,0.013096179813146591,197.30999755859375,0 16383,t: point area: point,,,toa_brightness_temperature,DQF_C07
+3,2,CMI_C08,int16,-1,K,true,0.042249858379364014,138.0500030517578,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C08
+3,2,CMI_C09,int16,-1,K,true,0.042339108884334564,137.6999969482422,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C09
+3,2,CMI_C10,int16,-1,K,true,0.04988918825984001,126.91000366210938,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C10
+3,2,CMI_C11,int16,-1,K,true,0.05216431990265846,127.69000244140625,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C11
+3,2,CMI_C12,int16,-1,K,true,0.047270338982343674,117.48999786376953,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C12
+3,2,CMI_C13,int16,-1,K,true,0.06145332008600235,89.62000274658203,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C13
+3,2,CMI_C14,int16,-1,K,true,0.059850748628377914,96.19000244140625,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C14
+3,2,CMI_C15,int16,-1,K,true,0.05956082046031952,97.37999725341797,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C15
+3,2,CMI_C16,int16,-1,K,true,0.055081531405448914,92.69999694824219,0 4095,t: point area: point,,,toa_brightness_temperature,DQF_C16
+3,2,DQF_C01,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C02,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C03,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C04,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C05,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C06,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C07,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C08,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C09,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C10,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C11,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C12,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C13,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C14,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C15,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,
+3,2,DQF_C16,int8,-1,1,true,,,0 4,,0 1 2 3 4,good_pixel_qf conditionally_usable_pixel_qf out_of_range_pixel_qf no_value_pixel_qf focal_plane_temperature_threshold_exceeded_qf,status_flag,

@@ -1,0 +1,7 @@
+case_id,size_bytes,sha256_vs_manifest,id_vs_manifest,utc_vs_manifest,grid_group,storage_group,field_headers_checked,window_codes_checked,extra_pairs_checked,native_DQF_C01_Unsigned
+G16-20170228-00,327379777,match,match,match,1,1,32,288,2,true
+G16-20180629-18,410938209,match,match,match,2,2,32,210,0,true
+G16-20240628-04,240977053,match,match,match,2,3,32,210,0,true
+G16-20240628-18,357562076,match,match,match,2,3,32,210,9,true
+G16-20240628-19,351437688,match,match,match,2,3,32,210,0,true
+G16-20250404-18,371779720,match,match,match,2,3,32,210,0,true
