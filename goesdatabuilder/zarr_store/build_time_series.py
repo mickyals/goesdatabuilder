@@ -15,7 +15,17 @@ import pandas as pd
 import xarray as xr
 import zarr
 
-from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, fingerprint, grid_id, open_abi_netcdf, source_revision
+from goesdatabuilder.abi_netcdf import (
+    ALL_BANDS,
+    NATIVE_FIELDS,
+    Bands,
+    fields_for,
+    fingerprint,
+    grid_id,
+    normalize_bands,
+    open_abi_netcdf,
+    source_revision,
+)
 from goesdatabuilder.observation_catalog import (
     _SUPPORT_RULE,
     _TABLES,
@@ -25,6 +35,7 @@ from goesdatabuilder.observation_catalog import (
     inspect_packed_scan,
 )
 
+from .encoding import check_shards, normalize_encoding
 from .publication_index import IndexWriter
 from .write_scan import _check_destination, _create_fields, _field_definitions, _metadata, _write_field
 
@@ -81,7 +92,9 @@ def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
     return grid, fingerprint((grid, definitions, bands))
 
 
-def plan_time_series(sources: Inventory, *, expected: dict | None = None) -> dict:
+def plan_time_series(
+    sources: Inventory, *, bands: Bands = None, encoding: dict | None = None, expected: dict | None = None
+) -> dict:
     """Map labeled local files to revisions and each unique revision to a group and slot.
 
     Use None for an explicitly missing entry. Slot numbers are local to this
@@ -94,10 +107,19 @@ def plan_time_series(sources: Inventory, *, expected: dict | None = None) -> dic
     nonempty ordered sequence on one grid. For every member s at (g, k),
     slots[s] points back to (g, k). Aliases share that single address.
     """
-    return _plan(sources, expected)
+    return _plan(sources, expected, bands=bands, encoding=encoding)
 
 
-def _plan(sources: Inventory, expected: dict | None, headers: dict[str, _ScanHeader] | None = None) -> dict:
+def _plan(
+    sources: Inventory,
+    expected: dict | None,
+    headers: dict[str, _ScanHeader] | None = None,
+    *,
+    bands: Bands = None,
+    encoding: dict | None = None,
+) -> dict:
+    bands = normalize_bands(bands)
+    layout = normalize_encoding(encoding)
     inventory = {}
     slots = {}
     owners = {}
@@ -130,6 +152,8 @@ def _plan(sources: Inventory, expected: dict | None, headers: dict[str, _ScanHea
                 if headers is not None:
                     record["global_attrs"].update(file_path=str(path), file_size_mb=size / (1024**2))
                     metadata, fields = _slot_header(raw, decoded, record)
+                    fields = {name: fields[name] for name in fields_for(bands)}
+                    record["band_statistics"] = [row for row in record["band_statistics"] if row["band"] in bands]
                     nav = decoded[["t", "x", "y", "goes_imager_projection"]].load()
                     headers[digest] = _ScanHeader(path, record, metadata, fields, nav)
                 undeclared = [a for a in ("x", "y") if "units" not in raw[f"{a}_image_bounds"].attrs]
@@ -166,6 +190,11 @@ def _plan(sources: Inventory, expected: dict | None, headers: dict[str, _ScanHea
         binding["slot"] = len(members)
         members.append(digest)
     plan = {"format": 1, "inventory": inventory, "slots": slots, "groups": groups}
+    # Omission in existing format-1 plans has the original all-band, Zstd meaning.
+    if bands != ALL_BANDS:
+        plan["bands"] = bands
+    if layout != normalize_encoding(None):
+        plan["encoding"] = layout
     if expected is not None and expected != plan:
         raise ValueError("Inventory or slot assignments differ from the frozen plan")
     return plan
@@ -227,10 +256,12 @@ def _seal_tree(root: Path, *, sync: bool = False, capture: dict[str, bytes] | No
     return digest.hexdigest()
 
 
-def _slot_digest(group: Path, slot: int, *, sync: bool = False, index: IndexWriter | None = None) -> str:
+def _slot_digest(
+    group: Path, slot: int, names: list[str], *, sync: bool = False, index: IndexWriter | None = None
+) -> str:
     chunks = {}
     fields = {}
-    for name in NATIVE_FIELDS:
+    for name in names:
         root = group / name / "c" / str(slot)
         if not root.is_dir():
             raise ValueError(f"Missing chunks for {name} at slot {slot}")
@@ -288,8 +319,13 @@ def _initialize(dest: Path, plan: dict, headers: dict[str, _ScanHeader]) -> None
             with xr.open_zarr(path, decode_cf=False, consolidated=False, chunks=None) as stored:
                 xr.testing.assert_equal(metadata, stored)
             with zarr.storage.LocalStore(path) as store:
-                _create_fields(zarr.open_group(store, mode="r+"), fields, len(members))
-        state = {"format": 1, "plan": plan, "fields": NATIVE_FIELDS, "layout": _seal_tree(staged / "groups", sync=True)}
+                _create_fields(zarr.open_group(store, mode="r+"), fields, len(members), plan.get("encoding"))
+        state = {
+            "format": 1,
+            "plan": plan,
+            "fields": fields_for(plan.get("bands")),
+            "layout": _seal_tree(staged / "groups", sync=True),
+        }
         _write_json(staged / "manifest.json", state)
         _check_destination(dest)
         staged.rename(dest)
@@ -379,16 +415,24 @@ def _write_slot(group: Path, slot: int, digest: str, header: _ScanHeader, grid: 
                     # Default Zarr reads synthesize zeros for absent chunks. Check the
                     # physical keys even for a recorded all-zero quality field.
                     keys = group / name / "c" / str(slot)
-                    _, ny, nx = stored.cdata_shape
+                    _, sy, sx = stored.shards or stored.chunks
+                    ny, nx = ((n + step - 1) // step for n, step in zip(field.shape, (sy, sx), strict=True))
                     if not np.array_equal(stored[slot], field.values):
                         raise ValueError(f"Packed field verification failed for {name} slot {slot}")
                     _check_written_chunks(keys, ny, nx)
+                    check_shards(keys, stored)
                     pair.append(field)
                 stats.update(_band_support(*pair))
 
 
 def build_time_series(
-    sources: Inventory, destination: str | Path, *, expected: dict | None = None, prepare: bool = False
+    sources: Inventory,
+    destination: str | Path,
+    *,
+    bands: Bands = None,
+    encoding: dict | None = None,
+    expected: dict | None = None,
+    prepare: bool = False,
 ) -> Path:
     """Create or resume an unpublished, local, single-coordinator native collection.
 
@@ -396,6 +440,11 @@ def build_time_series(
     ----------
     sources : mapping
         Labels mapped to local NetCDF paths or None for known gaps.
+    bands : list of int, optional
+        Preserve these CMI and DQF pairs and measure their full-disk support.
+        Omission selects all sixteen. Use the same selection at publication.
+    encoding : dict, optional
+        Lossless science layout and codecs. Frozen together with the inventory.
     destination : str or Path
         Dedicated new directory or the same build directory after interruption.
     expected : dict, optional
@@ -427,7 +476,7 @@ def build_time_series(
     if dest.is_symlink() or (dest.exists() and not (dest / "manifest.json").is_file()):
         raise ValueError("Expected a new directory or a native collection manifest")
     headers = {}
-    plan = _plan(sources, expected, headers)
+    plan = _plan(sources, expected, headers, bands=bands, encoding=encoding)
     if not dest.exists():
         _initialize(dest, plan, headers)
     with _coordinator(dest):
@@ -452,6 +501,10 @@ def _coordinator(dest: Path) -> Iterator[None]:
 
 def _check_plan(plan: dict) -> None:
     """Verify the two directions of the address map before using it as paths."""
+    if "bands" in plan and normalize_bands(plan["bands"]) != plan["bands"]:
+        raise ValueError("Invalid native bands")
+    if "encoding" in plan and normalize_encoding(plan["encoding"]) != plan["encoding"]:
+        raise ValueError("Invalid native encoding")
     slots, groups = plan["slots"], plan["groups"]
     if plan.get("format") != 1 or not slots or any(not re.fullmatch("[0-9a-f]{64}", k) for k in (*groups, *slots)):
         raise ValueError("Invalid native group or revision")
@@ -489,7 +542,7 @@ def _preflight(
     plan = manifest["plan"]
     if (
         manifest.get("format") != 1
-        or manifest.get("fields") != list(NATIVE_FIELDS)
+        or manifest.get("fields") != list(fields_for(plan.get("bands")))
         or (expected is not None and plan != expected)
     ):
         raise ValueError("Inventory or fields differ from the frozen plan")
@@ -513,7 +566,11 @@ def _preflight(
             binding = {"source_sha256": digest, "group": group, "slot": slot, "layout": manifest["layout"]}
             if marker.exists():
                 receipt = json.loads(marker.read_text())
-                if receipt != dict(binding, catalog=_seal_tree(catalog), chunks=_slot_digest(path, slot, index=index)):
+                if receipt != dict(
+                    binding,
+                    catalog=_seal_tree(catalog),
+                    chunks=_slot_digest(path, slot, manifest["fields"], index=index),
+                ):
                     raise ValueError(f"Invalid completion evidence for {digest}")
                 receipts[digest] = receipt
             else:
@@ -538,7 +595,9 @@ def _membership(dest: Path, manifest: dict, receipts: dict) -> dict:
         raise ValueError(f"Unresolved prepared evidence: {unresolved}")
     return {
         "format": 1,
-        "preparation": _PREPARATION,
+        "preparation": _PREPARATION
+        if "bands" not in plan
+        else {"rule": "abi-selected-thermal-positive-v1", "bands": plan["bands"], "support": _SUPPORT_RULE},
         "manifest": fingerprint(manifest),
         "receipts": fingerprint(receipts),
         "decisions": decisions,
@@ -565,7 +624,7 @@ def _resume(dest: Path, plan: dict, headers: dict[str, _ScanHeader], *, prepare:
     with zarr.config.set({"array.write_empty_chunks": True}):
         for path, slot, digest, catalog, marker, binding in pending:
             _write_slot(path, slot, digest, headers[digest], plan["slots"][digest]["grid"])
-            chunks = _slot_digest(path, slot, sync=True)
+            chunks = _slot_digest(path, slot, manifest["fields"], sync=True)
             evidence = _save_catalog(catalog, headers[digest].record)
             receipts[digest] = dict(binding, catalog=evidence, chunks=chunks)
             _write_json(marker, receipts[digest])

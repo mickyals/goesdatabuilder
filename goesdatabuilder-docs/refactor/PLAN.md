@@ -1,10 +1,22 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · Source precision and paired support · performance deferred**
+**31 December 2026 · M04 representation and M05 bounded interpolation**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**Review point.** Working changes on `refactor/native-goes-zarr` from `2ced3e2b514c57cb6a7e3af18102a3cb70413bf4`. The [handoff for a colleague](../native-handoff.md) covers construction, verification, the Atlantic box, store transfer and the July commands. The [run record](runs/2026-12-31-representation.md) links the verified sources, settings, failures and checks. The researcher retains staging, release and production decisions.
+
+**M04.3 and M04.4.** The researcher chooses build bands, read bands and [physical representation](GOES-refactor-framework.md#researcher-selected-representation) independently in [YAML](../../configs/build.yaml). Full builds keep the 16-pair rule. A partial build measures the selected pairs and requires positive full-disk support for each selected C07–C16. Selected reflective bands can have zero support. Recovery freezes the construction choices. Publication checks the encoded layout and signed fields. The caller binds a named backend for transfer and retrieval. Keep live S3 trials with the receiving team.
+
+**M05.** The researcher chose [explicit bounded Delaunay](GOES-refactor-framework.md#bounded-spatial-interpolation). See [analysis](../analysis.md) for the same operation on decoded NetCDF and native Zarr. Check original contributors, masks, units and source-group flag definitions. Finite flagged values contribute. All positive-weight vertices need complete evidence. Keep the categorical summary separate from instrument codes and computation status.
+
+**Evidence.** [All 85 discovered tests passed](runs/2026-12-31-representation.md#regression-coverage) across batches with no skips. The [ledger](runs/2026-12-31-representation.csv) records 24 passes out of 26. The [derived controls](runs/2026-12-31-representation.md#derived-controls) include actual mixed and unanimous C01 triangles, a C15 direct hit and near-edge failure, changed domains and two full native grids. The [single July scan](runs/2026-12-31-representation.md#july-single-scan-checks) used 298,368,899 encoded science bytes for Zstd and 272,060,822 for Blosc. Both passed source checks. Their timings exceeded 120 s per scan under different loads. No sustained performance result follows from these trials.
+
+**First unfinished comparison.** The researcher will launch the matched [July comparison](../native-handoff.md#compare-compression-and-throughput-on-the-july-week) over 176 expected hours. RATE and DRIFT require the complete run. Keep the existing interrupted pilot and published controls unchanged. The September sequence has ten gaps and remains a separate control. No production switch or release is part of these checks.
+
+## Previous handoff · Source precision and paired support
 
 **Revision.** On `refactor/native-goes-zarr`, use `git log -1 -- goesdatabuilder-docs/refactor/runs/2026-12-30-precision.csv` to locate the handoff commit. Its parent is `d0ea71462b31c54c5df5c9204b8bfaba74de4492`. The [run record](runs/2026-12-30-precision.md#reproduction) identifies the tested code by digest. Check the live HEAD and working tree before continuing.
 
@@ -18,7 +30,7 @@
 
 **Data and timing.** Use the [existing Python environment and six verified sources](runs/2026-12-30-stores.md#environment-and-commands). Preserve the read-only publication, cached originals and interrupted pilot. Leave RATE and DRIFT until near the end of the refactor, with all [176 July hours](runs/2026-12-30-intervals.md#offline-checks). The separate September series has 166 scans and ten missing hours. Only a [24-hour subset](runs/2026-12-30-intervals.md#what-a-gap-looks-like) was built and published.
 
-### Suggested next chat prompt
+### Archived prompt for the previous handoff
 
 > Read AGENTS.md and the current handoff in goesdatabuilder-docs/refactor/PLAN.md first. Check the live branch, HEAD and working tree. Start with review and discussion only. Follow the research commandments, engineering principles, framework, real-data protocol and latest precision ledger. Review the YAML migration table against the old callers at e803ccf and the current CLI. Identify any important construction use case still missing. Keep storage, retrieval and optional interpolation separate.
 >
@@ -295,8 +307,8 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 | M02 · Six scans | Plan compatible groups and slots. Check prepared eligibility and tie publication to committed data and catalogue records. | CATALOG, GROUP, PREPARED, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
 | M03 · Queries | Select time intervals within compatible groups. Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check time, identity, values, centres, inclusion masks and transferred bytes. |
 | M03.5 · Consolidation | Retire duplicate paths and make representation invariants explicit. | Preserve historical reads, source fidelity, recovery, verification and selection. Check optional geometry independently. |
-| M04 · Throughput | Deferred until near the end of the refactor. Use fresh scratch destinations and the frozen July series. | RATE and DRIFT over 176 expected hours, including day and night. Compare the first and last 24 hours. |
-| Derived work | Characterise quality and geometry early. Require a policy decision before changing published results. Test both input formats once M01 exists. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
+| M04 · Throughput | Researcher to run the matched [July comparison](../native-handoff.md#compare-compression-and-throughput-on-the-july-week) in fresh destinations. | RATE and DRIFT over 176 expected hours, including day and night. Compare the first and last 24 hours. |
+| M05 · Derived work | Apply the approved explicit bounded interpolation and categorical quality policy to both input formats. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
 
 **Compatibility and rollback.** Keep historical geographic stores readable through xarray. Reproduce their old configuration and writer at `e803ccf`. Use a separate native destination. Verify the previous generation remains readable after a failed pilot. Publish to production only after approval. If a candidate breaks equivalence, leave it unpublished, return readers to the last accepted generation and retain the failing evidence.
 

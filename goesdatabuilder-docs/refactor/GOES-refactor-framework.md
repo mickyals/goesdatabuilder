@@ -153,15 +153,17 @@ For the 28 June 2024 daylight case, the source time is 18:05:06.934811 UTC. At r
 
 ### Prepared timesteps
 
-**Every prepared timestep must contain all 16 matched CMI and DQF fields on the native full disk.** On 30 December the researcher clarified the 29 December decision. Keep C01–C06 even when an entire reflective band has no observed pairs. The full array, declared fill codes, masks and flags are part of the record. The other ten bands retain the positive support requirement. This decision leaves the geographic reader unchanged.
+**A default build requires all 16 matched CMI and DQF pairs on the native full disk.** On 30 December the researcher clarified the 29 December decision. Keep C01–C06 even when an entire reflective band has no observed pairs. The full array, declared fill codes, masks and flags are part of the record. The other ten bands retain the positive support requirement. This decision leaves the geographic reader unchanged.
 
-Let s be a source revision and A its entire ordered native rectangle, including fill around the limb. Let B(s,b) mean that both fields exist and the CMI references its own DQF with the required grid, time, band and flag declarations. Counts must be measured on that same revision for every band. Unknown observations, duplicate evidence and missing fields require resolution before applying the numerical test.
+**31 December 2026 · Researcher decision.** The researcher can independently select build bands S and retrieval bands R. Default S is all 16 and default R is S. Require a nonempty R contained in S. For a partial build, record S and the distinct preparation rule `abi-selected-thermal-positive-v1`. Measure only S and assess thermal support only within S. Reopening a subset never recalculates membership. A separately measured complete source catalogue can also answer the subset question.
+
+Let s be a source revision and A its entire ordered native rectangle, including fill around the limb. Let B(s,b) mean that both fields exist and the CMI references its own DQF with the required grid, time, band and flag declarations. Counts must be measured on that same revision for every selected band. Unknown observations, duplicate evidence and missing fields require resolution before applying the numerical test.
 
 ```text
 P(s,b,A) = {p ∈ A | CMI(s,b,p) is non-fill and DQF(s,b,p) is non-fill and declared}
 n(s,b,A) = |P(s,b,A)|
-eligible(s) ⇔ (∀ b ∈ {1,…,16}, B(s,b) and n(s,b,A) is known)
-              and (∀ b ∈ {7,…,16}, n(s,b,A) ≥ 1)
+eligible(s,S) ⇔ (∀ b ∈ S, B(s,b) and n(s,b,A) is known)
+              and (∀ b ∈ S ∩ {7,…,16}, n(s,b,A) ≥ 1)
 ```
 
 A zero measurement counts. A measured count of zero is distinct from a missing count. Keep every declared DQF category with its meaning. Different bands can meet the support requirement at different addresses. A derived quantity such as [PAIR-01](#a-test-that-distinguishes-two-execution-orders) must still intersect the supports its calculation requires. Further quality filters or imputation require a scientific decision.
@@ -224,7 +226,7 @@ A representation invariant describes which stored or in-memory states are valid.
 | Representation | Required relationship | Distinguishing control |
 |---|---|---|
 | Packed scan | Every CMI references its own DQF. Each signed field has the original dtype, dimensions in file order, packing, fill and resolvable coordinate references. | A transposed square disk or C13 linked to DQF_C15. |
-| Catalogue | A keyed metric refers to an existing (observation ID, dataset name, digest). An unknown digest can support discovery. A prepared decision needs unambiguous evidence for its exact revision and all 16 pairs. | Change a metric key, duplicate a row or remove a measured count. |
+| Catalogue | A keyed metric refers to an existing (observation ID, dataset name, digest). An unknown digest can support discovery. A prepared decision needs unambiguous evidence for its exact revision and all requested pairs. | Change a metric key, duplicate a row or remove a measured count. |
 | Plan | The image of the nonempty inventory entries equals the set of source digests. Each nonempty group shares one geometry and field definition per variable. The sequence of (time, digest) keys in each group is increasing. | Reverse a real group and repair the inverse indices. The permutation remains invertible but violates temporal order. |
 | Physical slot | For every source revision s and B(s) = (g,k), groups[g][k] = s. The inverse holds for every physical slot. No write may broadcast, cast, transpose or use a negative slot. | Change a single inverse entry or write slot −1. |
 | Completion | Each receipt binds the source, address, layout, all physical chunks and the revision's three committed catalogue tables. An interrupted write with no receipt is pending. | Remove an all-zero chunk or interrupt after a measurement and before its flag. |
@@ -330,7 +332,7 @@ The researcher accepted the architectural review on the version2 checkout at a00
 | Omitted image bound units in the 2017 and 2018 headers | The researcher approved using each axis’s declared radians only when its full ordered set of centres and both image edges agree within the existing float32 tolerance. Reject conflicting units. Preserve the omitted attributes and the original full instrument name. | GROUP, COORDINATES, POINT |
 | Identification by path or time | Keep candidate locations, source revisions and selection distinct. Record source evidence, flag conflicts before writing and preserve alternatives. Report temporal inconsistencies without substituting filename time. Use stable revision keys for metrics. | CATALOG, GROUP, SERIES |
 | Whole-scan rejection for optional metrics or limited support | Record inspection issues separately from eligibility. Preserve available measurements. A missing optional count remains missing. Size and duration alone cannot decide eligibility. | CATALOG, DOMAIN |
-| Field presence alone versus [prepared timestep eligibility](#prepared-timesteps) | Require 16 matched CMI and DQF pairs per included timestep with catalogue evidence and independent Zarr verification. Preserve excluded revisions and reasons. The admission rule leaves native preservation unchanged. | PREPARED, RESUME, PUBLISH |
+| Field presence alone versus [prepared timestep eligibility](#prepared-timesteps) | Require all selected CMI and DQF pairs per included timestep with catalogue evidence and independent Zarr verification. Preserve excluded revisions and reasons. The admission rule leaves native preservation unchanged. | PREPARED, RESUME, PUBLISH |
 | Native centre versus interpolation | Check visibility and coverage before choosing the nearest centre on each native scan axis. Return the actual centre, address and original quality. Report an ambiguous tie until a tie-break policy is chosen. | POINT, SERIES, DOMAIN |
 | Positional appends and fill-based restart | Use planned locations, verified completion independent of science values and a separate publication decision. Protect previous generations and require zero rewrites on completed-source replay. | GROUP, RESUME, PUBLISH |
 | Replacing historical derived quality | Characterise existing behaviour. Require a versioned, researcher-approved contributor policy before changing geographic outputs. Preserve contributors and method for summaries and differences. | GRID-01, DQF-01, DQF-02, EQUIV-01, PAIR-01, STAT-01 |
@@ -419,6 +421,16 @@ For an earlier group lacking that attribute, reverse the time-reference renaming
 **30 December 2026 · Researcher decision.** Use optional PyYAML for [an explicit local build recipe](../../configs/build.yaml). The three inputs are a publication root, a generation name and sources. A directory requests all local `.nc` candidates under it. A mapping gives each file or known gap an explicit label. Resolve paths relative to the recipe. Never turn an unreadable file, blank value or duplicate label into a gap.
 
 The [commands](../../goesdatabuilder/__main__.py) translate the recipe to the existing inventory. The builder plans, writes or resumes and prepares. A separate publish command independently verifies the candidate and switches the local pointer. The inventory must still match the stored plan. Only the Python caller binds a configured Zarr Store. The recipe supplies no measurement declarations, eligibility rules, geographic selections or interpolation settings.
+
+### Researcher-selected representation
+
+**31 December 2026 · M04.3 and M04.4.** The researcher controls the [representation](../../README.md#choose-bands-representation-and-backend). The library verifies the preservation guarantees. The recipe selects a backend by name for transfer and retrieval. The caller supplies the authenticated Store. Construction, recovery and the pointer switch remain local POSIX operations.
+
+Freeze the selected pairs, science chunks, optional spatial shards, filters, byte serializer and compressors with the inventory. Absence of these optional plan entries means the original 16 pairs and default representation. Bind all physical headers to the layout digest. The independent publisher checks the encoded declarations against the requested representation and compares every signed code with its original. Each physical object belongs to one timestep. A multi-time shard or chunk could overwrite a committed observation during recovery and is rejected. Shards contain whole chunks. Require all in-domain inner chunks, even for all-zero fields. Hash each physical shard. Read and check its entire encoded buffer before returning any requested subrange. Count repeated reads in the comparison.
+
+### Bounded spatial interpolation
+
+**31 December 2026 · M05.** Apply [bounded latitude-longitude Delaunay](../analysis.md) explicitly to decoded native windows. Bind weights to ordered row and column labels, original geometry, bounds, inclusion mask, target axes, method, addresses and coefficients. Preserve geometric direct hits and exclude zero-weight vertices before considering missingness. Use the same active support for the estimate and the categorical assessment. Retain finite measurements with any declared flag including 2. Require complete paired support for an estimate. Never impute, redistribute weights around missing values or interpolate flags numerically. Resolve the flag vocabulary by source group. Use float64 for accumulation. Return the source evidence, per-time provenance, original unanimous code if available, categorical summary and separate computation status. Keep this result separate from native publication.
 
 ### Indexed publication
 

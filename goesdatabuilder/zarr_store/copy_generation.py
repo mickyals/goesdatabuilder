@@ -15,8 +15,6 @@ from zarr.core.buffer import default_buffer_prototype
 from zarr.core.sync import sync
 from zarr.storage import LocalStore, StorePath
 
-from goesdatabuilder.abi_netcdf import NATIVE_FIELDS
-
 from .build_time_series import _check_membership, _check_plan, _preflight
 from .publication_index import IndexWriter, _read
 from .publish_generation import _current, _record, _store_path
@@ -61,7 +59,7 @@ def _checked_keys(dest: Path, seal: dict) -> Iterator[str]:
             for table in (dest / "catalog" / digest).iterdir():
                 yield table.relative_to(dest).as_posix()
         for group in groups:
-            for name in NATIVE_FIELDS:
+            for name in manifest["fields"]:
                 field = f"groups/{group}.zarr/{name}"
                 metadata = json.loads((dest / field / "zarr.json").read_bytes())
                 chunks = metadata["chunk_grid"]["configuration"]["chunk_shape"]
@@ -93,7 +91,7 @@ async def _transfer(dest: Path, prefix: StorePath, keys: Iterator[str], seal: by
     await copy("verified.json", seal)
 
 
-def copy_generation(root: str | Path, store: Store | StorePath) -> StorePath:
+def copy_generation(root: str | Path, store: Store | StorePath, *, expected_generation: str | None = None) -> StorePath:
     """Copy the current local format 2 generation and return its pinned StorePath.
 
     Use an empty prefix reserved for this writer. Store listing checks freshness
@@ -112,7 +110,7 @@ def copy_generation(root: str | Path, store: Store | StorePath) -> StorePath:
     sync(StorePath.open(backend, prefix.path))
     if not sync(backend.is_empty(prefix.path)):
         raise FileExistsError("Expected a fresh, empty Store prefix")
-    dest, index = _current(root)
+    dest, index = _current(root, expected_generation=expected_generation)
     if index is None:
         raise ValueError("Copy requires an indexed local publication")
     seal = (dest / "verified.json").read_bytes()

@@ -87,7 +87,7 @@ Support counts use the entire native rectangle, including space. Joint support r
 
 `full_disk_selection(plan)` takes a [time series plan](../README.md#plan-native-groups) and returns one decision per unique revision. It leaves the catalogue intact. Inventory labels with no file remain gaps in the plan. Keep the decision table with that plan.
 
-- **Eligible** requires an unambiguous revision, a keyed global quality record and all 16 measured CMI/DQF pairs. C01–C06 may have zero joint support. Each of C07–C16 requires a positive count.
+- **Eligible** requires an unambiguous revision, a keyed global quality record and all measured pairs selected by the plan, by default all 16. Selected C01–C06 may have zero joint support. Each selected C07–C16 requires a positive count. A complete source catalogue can evaluate a partial plan. Changing read bands leaves membership unchanged.
 - **Excluded** identifies the emissive bands with confirmed zero support.
 - **Unresolved** means the evidence is missing, ambiguous or inconsistent. Check the source and rerun the measurement. The loader also rejects orphaned revision keys. Neither a blank count nor a failed extraction establishes zero support.
 

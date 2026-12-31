@@ -11,6 +11,8 @@ import zarr
 from goesdatabuilder.abi_netcdf import CF_LINKS, NATIVE_FIELDS, open_abi_netcdf, source_revision
 from goesdatabuilder.observation_catalog import inspect_packed_scan
 
+from .encoding import normalize_encoding, options
+
 
 def _rename_time(attrs: dict, *, reverse: bool = False) -> dict:
     """Translate CF references between the original scan and time series."""
@@ -48,9 +50,10 @@ def _metadata(raw: xr.Dataset, decoded: xr.Dataset) -> xr.Dataset:
     return metadata
 
 
-def _create_fields(group: zarr.Group, fields: dict, count: int) -> None:
+def _create_fields(group: zarr.Group, fields: dict, count: int, encoding: dict | None = None) -> None:
     """Use the same signed schema for the one-scan and preallocated writers."""
-    for name in NATIVE_FIELDS:
+    layout = normalize_encoding(encoding)
+    for name in fields:
         shape, dtype, attrs = fields[name]
         ny, nx = shape
         group.create_array(
@@ -61,11 +64,7 @@ def _create_fields(group: zarr.Group, fields: dict, count: int) -> None:
                 k: v.tolist() if isinstance(v, np.ndarray | np.generic) else v for k, v in _rename_time(attrs).items()
             },
             dimension_names=["time", "y", "x"],
-            chunks=(1, min(452, ny), min(452, nx)),
-            shards=None,
-            filters=(),
-            serializer=zarr.codecs.BytesCodec(endian="little"),
-            compressors=(zarr.codecs.ZstdCodec(level=0, checksum=False),),
+            **options(layout),
             fill_value=0,
         )
 
@@ -87,7 +86,7 @@ def _write_field(group: zarr.Group, field: xr.DataArray, slot: int) -> zarr.Arra
         or not 0 <= slot < array.shape[0]
     ):
         raise ValueError(f"Incompatible packed field or slot for {field.name}")
-    height = array.chunks[1]
+    height = (array.shards or array.chunks)[1]
     for start in range(0, field.sizes["y"], height):
         rows = slice(start, start + height)
         array[slot, rows, :] = field.isel(y=rows).values

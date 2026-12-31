@@ -80,6 +80,8 @@ For the [source precision check](GOES-refactor-framework.md#source-precision-in-
 
 DQF-01 takes the daylight C01 triplet `mixed_1, mixed_2, mixed_3` from the control file in order. The original flags are (0, 0, 2). Chosen weights (0.25, 0.25, 0.50) yield an integer mean of 1. A categorical rule that explicitly classifies mixed support gives 5. Use `unanimous_3` instead of the third pixel to obtain all zeros. Document the policy being checked. DQF-02 independently tests the actual target, triangulation, dispatcher and output. The controlled weights establish no frequency in production.
 
+For the [31 December policy](GOES-refactor-framework.md#bounded-spatial-interpolation), use the [derived controls](runs/2026-12-31-representation.md#derived-controls). Retain the historical mismatch. The new result distinguishes mixed quality from a unanimous instrument category. Check direct hits, zero-weight neighbours, genuine small positive support, missing values, undeclared flags, visibility, hull membership and a change of domain. Repeat on original NetCDF and reopened native Zarr. A mismatched weight table from another grid must fail before sampling the pair.
+
 PAIR-01 uses row 681, columns 4501 and 4502 in the daylight file. Keep the code 3 on the missing C15 measurement. The mean of paired C13 minus C15 values is 5.652893 K. The difference of independent available-band means is 4.454544 K. Check contributors and flags first, then the unrounded calculation from the control records. The six-decimal values are for display.
 
 ## Observation time and sampling

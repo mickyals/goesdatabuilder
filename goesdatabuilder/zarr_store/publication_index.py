@@ -18,7 +18,7 @@ from typing import BinaryIO
 import numpy as np
 import pandas as pd
 from zarr.abc.buffer import Buffer, BufferPrototype
-from zarr.abc.store import ByteRequest, RangeByteRequest, Store
+from zarr.abc.store import ByteRequest, OffsetByteRequest, RangeByteRequest, Store, SuffixByteRequest
 from zarr.core.sync import sync
 from zarr.storage import LocalStore, StorePath
 
@@ -272,8 +272,6 @@ class VerifiedStore(Store):
     ) -> Buffer | None:
         """Authenticate the exact buffer consumed by Zarr, including delayed reads."""
         name, _, suffix = key.partition("/")
-        if byte_range is not None:
-            raise ValueError("Verification requires a whole unsharded object")
         if key.endswith("zarr.json"):
             expected = self.info["headers"].get(key)
         elif name in NATIVE_FIELDS and suffix.startswith("c/"):
@@ -292,7 +290,19 @@ class VerifiedStore(Store):
             return None
         if value is None or hashlib.sha256(value.to_bytes()).hexdigest() != expected:
             raise ValueError(f"Missing or changed published object {key}")
-        return value
+        # A sharding codec can request just an index or a compressed range.
+        # Authenticate the entire physical object before releasing any bytes.
+        match byte_range:
+            case RangeByteRequest(start=start, end=end):
+                return value[start:end]
+            case OffsetByteRequest(offset=start):
+                return value[start:]
+            case SuffixByteRequest(suffix=size):
+                return value[-size:] if size else value[:0]
+            case None:
+                return value
+            case _:
+                raise ValueError("Unsupported byte range")
 
     async def get_partial_values(
         self, prototype: BufferPrototype, key_ranges: Iterable[tuple[str, ByteRequest | None]]

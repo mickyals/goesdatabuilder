@@ -1,33 +1,39 @@
-# Inspect interpolation contributors
+# Interpolate a bounded native window
 
-A native geographic selection answers which existing centres fall in a region. An interpolated estimate answers a different question at a chosen target. Use a window with enough surrounding centres. Its boundary determines which triangles are available.
-
-The following bounded example uses the six-scan [published root](../README.md#publish-a-local-collection). It explicitly requests one target at Toronto, then calculates a continuous C13 estimate using all three vertices. The example propagates missing inputs. It leaves the three DQF codes separate so the researcher can inspect them.
+Use `select_geographic` to examine original pixels. Use `delaunay_weights` and `interpolate` when a quantity at a specific geographic target is the research question. The following example uses the [six-scan publication](../README.md#publish-a-local-collection).
 
 ```python
-import numpy as np
+from goesdatabuilder import delaunay_weights, interpolate, open_goes, select_geographic
 
-from goesdatabuilder import open_goes, select_geographic
-from goesdatabuilder.interpolation import delaunay_weights
+hour = slice("2024-06-28T18", "2024-06-28T18")
+with open_goes(root, orbital_slot="GOES-East", time=hour, bands=[13]) as east:
+    window = select_geographic(east, latitude=(43.60, 43.70), longitude=(-79.45, -79.30))
+    weights = delaunay_weights(window, latitude=[43.65], longitude=[-79.38])
+    result = interpolate(window, 13, weights).compute()
 
-with open_goes(root, orbital_slot="GOES-East") as east:
-    day = east.sel(time="2024-06-28")[["CMI_C13", "DQF_C13"]]
-    window = select_geographic(day, latitude=(43.60, 43.70), longitude=(-79.45, -79.30))
-    target = delaunay_weights(window, latitude=np.array([43.65]), longitude=np.array([-79.38]))
-    if not target.inside_hull.all().item():
-        raise ValueError("At least one target lacks a surrounding triangle")
-
-    pixels = window.sel(row=target.source_row, column=target.source_column)
-    temperature = (pixels.CMI_C13 * target.weight).sum("vertex", skipna=False).compute()
-    flags = pixels.DQF_C13.compute()
-    print(temperature, flags)
+print(result[["measurement", "quality", "unanimous_dqf", "status"]])
+print(result[["source_row", "source_column", "weight", "active", "source_cmi", "source_dqf"]])
 ```
 
-## Representation invariants
+For the daylight scan, C13 at the nearest Toronto source centre is **265.437958 K**. The target estimate is **264.448186 K**. All active flags agree on 0. To compare against the original, repeat the window and interpolation inside `with open_native_scan(path, bands=[13]) as scan:` after importing `open_native_scan` from `goesdatabuilder`. The original reader verifies the local file identity and presents one observation. No preparation or orbit selection takes place. Keep the time dimension when selecting a single observation.
 
-- The input axes are original source labels. The geographic coordinates and inclusion mask share the order `(row, column)`.
-- Each interior target has three source addresses. The weights sum to one and reconstruct the target coordinates. Dimensions `target_latitude` and `target_longitude` remain distinct from the source centres. Targets outside the hull have missing addresses and weights.
-- Use weights with the exact grid and window that produced them. This operation builds no cache and reads no image fields. Equal shapes alone say nothing about alignment.
-- Triangulation uses planar latitude and longitude in degrees. Use a local window away from the antimeridian. Enlarging a window can change its triangulation. This example makes no claim of equivalence to a full-disk triangulation or to the historical encoded product.
+## How to interpret a result
 
-A weighted mean of quality codes can produce a category none of the contributors had. See the [mixed-flag control](refactor/GOES-refactor-framework.md#4-a-quality-flag-is-a-category). A published interpolated product still requires scientific decisions on support, missing inputs, direct hits and categorical quality.
+The method `bounded-latlon-delaunay-v1` triangulates included native centres in latitude and longitude, in degrees. Supply a **local** source window away from the antimeridian, with a margin around the target. The target axes form a Cartesian product. The source labels retain their zero-based file positions. Geometry depends on the original grid, ordered coordinates, bounds and inclusion mask. Changing the window can change the triangulation. Reuse checked weights across times and fields on the same window. Regenerate them for another domain or target.
+
+The policy `complete-declared-unfiltered-v1` uses the original CMI decoding and float64 geometry and accumulation. A coordinate match is a direct hit. Barycentric residuals with magnitude at most 1e-12 are set to zero before normalising the geometric weights. Reconstructed target coordinates must agree within 1e-10 degrees. Every active vertex must have a finite measurement and a declared flag. This includes a finite CMI with DQF 2. Missing support never triggers redistribution or replacement.
+
+| Field | Meaning |
+|---|---|
+| `measurement` | Estimate in source units, missing unless support is complete |
+| `status` | `direct`, `interpolated`, `incomplete`, `outside_hull` or `off_disk` |
+| `direct_hit`, `inside_hull`, `visible` | Geometry independent of valid measurements. A direct hit can be incomplete. |
+| `quality` | `unanimous`, `mixed`, `unresolved` for missing or unknown flags, or `absent` without active vertices |
+| `unanimous_dqf` | Original category only when all active flags agree. A missing direct measurement can still have a known flag. |
+| `active`, `eligible` | Positive weight at a visible target, then complete paired evidence for each active vertex |
+| `source_cmi`, `source_dqf` | Active values and original flags in vertex order. Inactive positions are missing. |
+| `group_id`, `source_sha256`, `time_bounds` | Per-time provenance. Resolve flag definitions with `result.attrs["quality_definitions"][group_id]`. |
+
+For example, at 51.93° N, 92.965° W in the daylight C01 control, the three active flags are 0, 0 and 2. The estimate is about 0.98316624, quality is mixed and there is no unanimous instrument code. A mean of codes can invent a category. See the [real-data tests](../tests/test_interpolation.py).
+
+The result is a derived xarray dataset in memory. The original arrays and time gaps remain unchanged. The [Atlantic test](../tests/verify_regions.py) checks a large native region. The interpolation control inside it uses a small window around 15° N, 55° W. A planar triangulation of the entire Atlantic region is outside this method's tested scope.

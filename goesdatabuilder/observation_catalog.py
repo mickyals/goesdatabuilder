@@ -99,8 +99,11 @@ def _disk_metadata(record: dict, decoded: xr.Dataset, grid: str) -> None:
         stats.update(grid_id=grid, support_rule=_SUPPORT_RULE)
 
 
-def _full_disk_decision(slot: dict, observations: list, bands: list, quality: list) -> tuple[str, str]:
+def _full_disk_decision(slot: dict, observations: list, bands: list, quality: list, required: list) -> tuple[str, str]:
     """Check one planned revision. Unresolved evidence takes precedence over exclusion."""
+    # A separate full-source audit can contain more bands than this build.
+    if required != abi_netcdf.ALL_BANDS:
+        bands = [row for row in bands if row.get("band") in required]
     if len(observations) != 1 or len(quality) != 1:
         return "unresolved", "Expected one observation and one keyed quality row"
     obs = observations[0]
@@ -121,8 +124,8 @@ def _full_disk_decision(slot: dict, observations: list, bands: list, quality: li
         return "unresolved", "Missing or invalid full-disk dimensions"
     size = height * width
     ids = [b.get("band") for b in bands]
-    invalid = [f"C{b:02d}" for b in abi_netcdf.ALL_BANDS if ids.count(b) != 1]
-    if invalid or len(ids) != len(abi_netcdf.ALL_BANDS):
+    invalid = [f"C{b:02d}" for b in required if ids.count(b) != 1]
+    if invalid or len(ids) != len(required):
         return "unresolved", "Missing, duplicate or unexpected band rows " + ", ".join(invalid)
     excluded = []
     for row in bands:
@@ -565,12 +568,13 @@ class GOESMetadataCatalog:
         tables = (self._observations, self._band_statistics, self._data_quality)
         indices = [t.groupby("source_sha256", sort=False).indices if "source_sha256" in t else {} for t in tables]
         decisions = []
+        required = abi_netcdf.normalize_bands(plan.get("bands"))
         for digest, slot in plan["slots"].items():
             rows = [
                 table.iloc[index[digest]].to_dict("records") if digest in index else []
                 for table, index in zip(tables, indices, strict=True)
             ]
-            status, reason = _full_disk_decision(slot, *rows)
+            status, reason = _full_disk_decision(slot, *rows, required)
             decisions.append(
                 {
                     "source_sha256": digest,

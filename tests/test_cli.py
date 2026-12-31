@@ -11,8 +11,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from goesdatabuilder import open_goes, select_geographic
-from goesdatabuilder.__main__ import _recipe, main
+from goesdatabuilder import load_recipe, open_goes, select_geographic
+from goesdatabuilder.__main__ import main
 from tests.reference import DAYLIGHT, verified_source
 
 
@@ -44,9 +44,10 @@ class Recipe(unittest.TestCase):
 
     def test_explicit_labels_and_paths(self):
         self.path.write_text(self.header + "sources:\n  '2024-06-28': day.nc\n  gap: null\n  alias: day.nc\n")
+        recipe = load_recipe(self.path)
         source = self.base / "day.nc"
         self.assertEqual(
-            _recipe(self.path),
+            (recipe.root, recipe.generation, recipe.inventory()),
             (self.root, "first", {"2024-06-28": source, "gap": None, "alias": source}),
         )
 
@@ -60,7 +61,8 @@ class Recipe(unittest.TestCase):
             expected[label] = path
         (scans / "observations.csv").write_text("file_path\n")
         self.path.write_text(self.header + "sources: scans\n")
-        self.assertEqual(_recipe(self.path), (self.root, "first", expected))
+        recipe = load_recipe(self.path)
+        self.assertEqual((recipe.root, recipe.generation, recipe.inventory()), (self.root, "first", expected))
 
     def test_invalid_recipes_create_nothing(self):
         for body, error in (

@@ -11,13 +11,15 @@ from tempfile import TemporaryDirectory
 import netCDF4
 import numpy as np
 import xarray as xr
+import zarr
 from zarr.abc.store import Store
 from zarr.core.sync import sync
 from zarr.storage import StorePath
 
 from goesdatabuilder.abi_netcdf import (
     BRIGHTNESS_TEMP_BANDS,
-    NATIVE_FIELDS,
+    Bands,
+    fields_for,
     source_revision,
 )
 from goesdatabuilder.observation_catalog import _disk_metadata
@@ -35,6 +37,7 @@ from .build_time_series import (
     _sync,
     _write_json,
 )
+from .encoding import normalize_encoding, options
 from .publication_index import IndexWriter, Location, read_index
 from .write_scan import _rename_time
 
@@ -70,7 +73,7 @@ def _store_path(store: Store | StorePath) -> StorePath:
     raise TypeError("Supply a configured Zarr Store or StorePath")
 
 
-def _current(root: Publication) -> tuple[Location, dict | None]:
+def _current(root: Publication, *, expected_generation: str | None = None) -> tuple[Location, dict | None]:
     """Pin either a sealed Store prefix or one local pointer resolution."""
     if not isinstance(root, str | Path) or "://" in str(root):
         dest = _store_path(root)
@@ -85,6 +88,8 @@ def _current(root: Publication) -> tuple[Location, dict | None]:
             or "prepared_sha256" not in record
         ):
             raise ValueError("Expected a format 2 Store publication")
+        if expected_generation is not None and record.get("generation") != expected_generation:
+            raise ValueError("Unexpected Store generation")
         return dest, read_index(dest, record)
     root = Path(root).absolute()
     path = root / "CURRENT.json"
@@ -94,6 +99,8 @@ def _current(root: Publication) -> tuple[Location, dict | None]:
     if not isinstance(record, dict):
         raise ValueError("Invalid publication pointer")
     dest = _generation(root, record.get("generation"))
+    if expected_generation is not None and dest.name != expected_generation:
+        raise ValueError("Unexpected local generation")
     seal = dest / "verified.json"
     if seal.is_symlink() or not seal.is_file() or json.loads(seal.read_bytes()) != record:
         raise ValueError("Published generation differs from its verification record")
@@ -104,20 +111,36 @@ def _current(root: Publication) -> tuple[Location, dict | None]:
     return dest, None
 
 
-def _check_chunks(path: Path, group: xr.Dataset) -> None:
+def _check_chunks(path: Path, group: xr.Dataset, plan: dict) -> None:
     """Missing chunks can decode as genuine zeros. Check their physical addresses."""
     ny, nx = group.sizes["y"], group.sizes["x"]
-    cy, cx = min(ny, 452), min(nx, 452)
+    layout = normalize_encoding(plan.get("encoding"))
+    _, cy, cx = layout["shards"] or layout["chunks"]
+    declarations = {}
     keys = {
         f"{k}/{i}/{j}"
         for k in range(group.sizes["time"])
         for i in range((ny + cy - 1) // cy)
         for j in range((nx + cx - 1) // cx)
     }
-    for name in NATIVE_FIELDS:
+    for name in fields_for(plan.get("bands")):
+        # Ask Zarr for its canonical physical declaration, including dtype-dependent
+        # options (Blosc typesize, byte order for one-byte flags and shard index).
+        dtype = group[name].dtype
+        if dtype not in declarations:
+            expected = zarr.create_array(
+                store={}, zarr_format=3, shape=group[name].shape, dtype=dtype, fill_value=0, **options(layout)
+            )
+            declarations[dtype] = json.loads(
+                expected.metadata.to_buffer_dict(zarr.core.buffer.default_buffer_prototype())["zarr.json"].to_bytes()
+            )
+        header = json.loads((path / name / "zarr.json").read_bytes())
         root = path / name / "c"
         if (
-            group[name].encoding["chunks"] != (1, cy, cx)
+            any(
+                header.get(k) != declarations[dtype][k]
+                for k in ("chunk_grid", "chunk_key_encoding", "fill_value", "codecs")
+            )
             or {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} != keys
         ):
             raise ValueError(f"Unexpected chunk layout for {path.name} {name}")
@@ -125,7 +148,7 @@ def _check_chunks(path: Path, group: xr.Dataset) -> None:
 
 def _verify_slot(group: xr.Dataset, slot: int, digest: str, header: _ScanHeader, dest: Path) -> bool:
     """Reopen signed NetCDF codes independently of the writer and check every native pair."""
-    actual = group.isel(time=slice(slot, slot + 1)).drop_vars(NATIVE_FIELDS)
+    actual = group.isel(time=slice(slot, slot + 1)).drop_vars(list(header.fields))
     actual.attrs = {}
     if not actual.identical(header.metadata):
         raise ValueError(f"Stored axes, time or metadata differ for {digest}")
@@ -179,7 +202,9 @@ def _verify_slot(group: xr.Dataset, slot: int, digest: str, header: _ScanHeader,
     )
 
 
-def publish_generation(root: str | Path, generation: str, *, sources: Inventory) -> Path:
+def publish_generation(
+    root: str | Path, generation: str, *, sources: Inventory, bands: Bands = None, encoding: dict | None = None
+) -> Path:
     """Verify a prepared generation against its local originals and switch CURRENT.json.
 
     Build into root/generations/<generation> first. Keep that directory and all
@@ -195,7 +220,7 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
         previous = _current(root)[0] if current.exists() or current.is_symlink() else None
         prepared = _record(dest)
         headers = {}
-        plan = _plan(sources, None, headers)
+        plan = _plan(sources, None, headers, bands=bands, encoding=encoding)
         # Build the lookup file only when publishing. Capture the very bytes
         # checked against the receipts, including chunks whose contents are zero.
         existing = json.loads(seal.read_bytes()) if seal.exists() else None
@@ -226,7 +251,7 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
                     expected["packing_dtypes"] = _packing_dtypes(headers[members[0]].fields)
                 if group.attrs != expected or group.sizes["time"] != len(members):
                     raise ValueError(f"Unexpected native group {key}")
-                _check_chunks(path, group)
+                _check_chunks(path, group, plan)
                 for slot, digest in enumerate(members):
                     eligible = _verify_slot(group, slot, digest, headers[digest], dest)
                     if eligible != (decisions[digest]["status"] == "eligible"):

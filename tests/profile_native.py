@@ -4,7 +4,9 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
+import platform
 import resource
 import time
 from collections import Counter
@@ -13,11 +15,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import netCDF4
+import pandas as pd
+import zarr
 import zarr.storage._local as local
 
-from goesdatabuilder import build_time_series, publish_generation
+from goesdatabuilder import build_time_series, load_recipe, publish_generation
+from goesdatabuilder.abi_netcdf import ALL_BANDS
 from goesdatabuilder.zarr_store import build_time_series as builder
 from goesdatabuilder.zarr_store import publish_generation as publisher
+from goesdatabuilder.zarr_store.encoding import normalize_encoding
 from tests.reference import DOCS, records, verified_inventory
 from tests.verify_interval import inventory
 
@@ -40,11 +46,13 @@ def inputs(manifest, cache, hours):
     return inventory(rows, cache), rows
 
 
-def measure(root, sources, rows, output):
+def measure(root, sources, rows, output, encoding):
     """Record disjoint intervals at completion boundaries. Keep nested timers separate."""
     expected = {r["case_id"]: r["file_sha256"] or None for r in rows}
     labels = {key: label for label, key in expected.items() if key}
     dest = root / "generations" / "native"
+    _, sy, sx = encoding["shards"] or encoding["chunks"]
+    objects = 32 * math.ceil(5424 / sy) * math.ceil(5424 / sx)
     gets, puts = [], []
     elapsed = Counter()
     fields = 0
@@ -110,7 +118,7 @@ def measure(root, sources, rows, output):
             elif name == "_write_field":
                 fields += 1
             elif name == "_write_json" and args[0].parent == dest / "complete":
-                if fields != 32 or len(puts) != 32 * 144:
+                if fields != 32 or len(puts) != objects:
                     raise ValueError(f"Unexpected field or LocalStore object count {fields}, {len(puts)}")
                 record("commit", args[0].stem)
             elif name == "_verify_slot":
@@ -132,9 +140,9 @@ def measure(root, sources, rows, output):
         stack.enter_context(patch.object(local, "_put", write))
         previous = counters()
         start = last = time.perf_counter()
-        build_time_series(sources, dest, prepare=True)
+        build_time_series(sources, dest, prepare=True, encoding=encoding)
         record("prepared")
-        publish_generation(root, "native", sources=sources)
+        publish_generation(root, "native", sources=sources, encoding=encoding)
         record("published")
     decisions = json.loads((dest / "prepared.json").read_bytes())["decisions"]
     if (
@@ -145,15 +153,88 @@ def measure(root, sources, rows, output):
     print("Decisions", Counter(d["status"] for d in decisions.values()))
 
 
+def report(root):
+    """Calculate sustained and per-stage metrics from disjoint event intervals."""
+    events = pd.read_csv(root / "events.csv")
+    commit, verify = (events[events.stage == stage].set_index("case_id") for stage in ("commit", "verify"))
+    if not commit.index.is_unique or not verify.index.is_unique or set(commit.index) != set(verify.index):
+        raise ValueError("Missing or repeated verification")
+    verify = verify.loc[commit.index]
+    total = float(events.total_s.iloc[-1])
+    prepared = float(events.loc[events.stage == "prepared", "total_s"].item())
+    encoded = int(commit.put_bytes.sum())
+    packed = len(commit) * 5424**2 * 16 * 3
+    summary = dict(
+        scans=len(commit),
+        through_preparation_s=prepared,
+        publication_s=total - prepared,
+        total_s=total,
+        seconds_per_scan=total / len(commit),
+        packed_bytes=packed,
+        encoded_science_bytes=encoded,
+        packed_over_encoded=packed / encoded,
+        packed_MiB_per_s=packed / 2**20 / total,
+        science_puts=int(commit.puts.sum()),
+        peak_kib=int(events.high_water_kib.max()),
+    )
+
+    def metrics(df):
+        return dict(
+            median_s=float(df.seconds.median()),
+            p95_s=float(df.seconds.quantile(0.95)),
+            max_rss_kib=int(df.rss_kib.max()),
+            max_descriptors=int(df.descriptors.max()),
+            **{k: int(df[k].sum()) for k in ("puts", "put_bytes", "gets", "get_bytes", "read_bytes", "write_bytes")},
+        )
+
+    for name, frame in (("commit", commit), ("verify", verify)):
+        summary[name] = metrics(frame)
+        if len(frame) >= 24:
+            summary[name]["first_24"] = metrics(frame.iloc[:24])
+            summary[name]["last_24"] = metrics(frame.iloc[-24:])
+    if len(commit) >= 24:
+        day = (commit.seconds + verify.seconds).rolling(24).sum()
+        last = day.idxmax()
+        summary["slowest_24_commit_and_verify"] = dict(
+            first=commit.index[commit.index.get_loc(last) - 23], last=last, seconds=float(day.max())
+        )
+    (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--hours", type=int)
+    parser.add_argument("--recipe", type=Path, help="Take only the science encoding from this all-band YAML recipe")
     args = parser.parse_args()
+    encoding = normalize_encoding(None)
+    if args.recipe:
+        recipe = load_recipe(args.recipe)
+        if recipe.build_bands != ALL_BANDS:
+            parser.error("RATE requires all 16 bands")
+        encoding = recipe.encoding
     netCDF4.set_chunk_cache(size=4 * 1024 * 1024)
     sources, rows = inputs(args.manifest, args.cache, args.hours)
     args.root.mkdir()
+    settings = dict(
+        backend="local POSIX",
+        retries=0,
+        filesystem_cache="no eviction",
+        netcdf_cache_bytes=4194304,
+        zarr_concurrency=zarr.config.get("async.concurrency"),
+        python=platform.python_version(),
+        zarr=zarr.__version__,
+        encoding=encoding,
+        manifest=str(args.manifest),
+        hours=args.hours,
+        environment={
+            k: os.getenv(k) for k in ("DASK_NUM_WORKERS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "BLOSC_NTHREADS")
+        },
+    )
+    (args.root / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     with (args.root / "events.csv").open("x", newline="") as output:
-        measure(args.root, sources, rows, output)
+        measure(args.root, sources, rows, output, encoding)
+    report(args.root)

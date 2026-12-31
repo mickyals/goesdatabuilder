@@ -1,6 +1,6 @@
 # GOESDataBuilder
 
-Build time series from local GOES ABI-L2-MCMIPF NetCDF files and work with them in xarray. Each scan retains the full geostationary disk, 16 CMI measurements, their 16 DQFs, original packing, time bounds and source identity. Geographic queries select the original pixels.
+Build time series from local GOES ABI-L2-MCMIPF NetCDF files and work with them in xarray. Each scan retains the full geostationary disk, original packing, time bounds and source identity. Store all 16 CMI/DQF pairs by default or select the bands for a particular build. Geographic queries select the original pixels.
 
 ## Installation
 
@@ -44,6 +44,46 @@ sources:
 ```
 
 Use literal `null` only for a known gap. Blank values, duplicate labels and missing files stop the command. Quote labels that look like dates, numbers or booleans. Each distinct source revision occupies one slot, ordered by the observation time stored in the file.
+
+### Choose bands, representation and backend
+
+The minimal recipe above uses all bands and the original Zstd layout. The checked-in example builds all bands and reads C13. To build only C01, C13 and C15 and examine C13, set these optional keys in the same recipe.
+
+```yaml
+build_bands: [1, 13, 15]
+read_bands: [13]
+backend: local
+encoding:
+  chunks: [1, 452, 452]
+  shards: [1, 904, 904]
+  filters: [{name: transpose, order: [0, 2, 1]}]
+  serializer: {name: bytes, endian: big}
+  compressors: [{name: blosc, cname: zstd, clevel: 3, shuffle: bitshuffle}]
+```
+
+```python
+from goesdatabuilder import load_recipe
+
+recipe = load_recipe("configs/build.yaml")
+with recipe.open(orbital_slot="GOES-East") as east:
+    print(east)
+```
+
+A build always stores matching CMI and DQF. Omit `read_bands` to open every built pair. Changing retrieval leaves preparation and membership untouched. A missing requested band is an error. With Python, pass the same `bands=` and `encoding=` to `plan_time_series`, `build_time_series` and `publish_generation`. Choose `bands=` independently in `open_goes` and the group readers.
+
+Encoding applies to the science fields. Chunks and optional shards are ordered by time, y and x. Each must span one observation so recovery can replace it independently. A shard must contain an integral number of chunks along each axis. Use `shards: null` for unsharded storage. Options include a reversible transpose or no filters, bytes in little or big endian order, and a compressor list with `zstd`, `blosc`, `gzip` or `crc32c`. Use `compressors: []` to leave bytes uncompressed. Select a fresh generation for changed construction settings. The publisher compares actual declarations and all packed codes against the requested layout and source. The reader authenticates entire physical objects, including shards, before serving byte ranges.
+
+Build and verify locally. For a second destination set `backend: lab` and supply a configured Zarr Store or StorePath under that name. Keep credentials outside the recipe. The caller must reserve an empty prefix for the copy. Both methods require the generation named in YAML.
+
+```python
+stores = {"lab": configured_store_or_prefix}
+recipe = load_recipe("configs/build.yaml")
+recipe.copy(stores=stores)  # once, after local publication
+with recipe.open(stores=stores, orbital_slot="GOES-East") as east:
+    print(east)
+```
+
+See the [colleague handoff and July comparison](goesdatabuilder-docs/native-handoff.md) for an end-to-end run.
 
 ## Select a native region through time
 
@@ -119,7 +159,7 @@ Each unique revision has one group and slot in this inventory. Repeated labels f
 
 The writer measures support while storing each pair. For a separate source audit, use `GOESMetadataCatalog().scan_files(sources.values(), measure_full_disk=True)` and call `full_disk_selection(plan)` on the result.
 
-Every prepared observation requires all 16 pairs. Retain C01–C06 even when completely dark. Each of C07–C16 needs at least one jointly observed pixel anywhere on the disk. Daylight fraction describes illumination. It never filters observations.
+A default prepared observation requires all 16 pairs. A partial build requires only its declared pairs. Retain selected C01–C06 even when completely dark. Each selected C07–C16 needs at least one jointly observed pixel anywhere on the disk. Daylight fraction describes illumination. It never filters observations.
 
 ### Resume a native collection
 
@@ -184,7 +224,7 @@ An empty-prefix check cannot lock a bucket. Enforce single-writer access and imm
 
 ## Explicit interpolation and analysis
 
-The [Delaunay example](goesdatabuilder-docs/analysis.md) locates source contributors for an explicitly requested target. Quality codes remain categorical. No new derived quality policy has been adopted. See also the [composite recipes](goesdatabuilder-docs/composites.md) and [plotting guide](goesdatabuilder-docs/plotting.md).
+The [Delaunay example](goesdatabuilder-docs/analysis.md) locates source contributors for an explicitly requested target. Call `interpolate(window, band, weights)` explicitly for an estimate with categorical quality, contributors, status and provenance. Use `open_native_scan` to apply the same operation to an original NetCDF. See also the [composite recipes](goesdatabuilder-docs/composites.md) and [plotting guide](goesdatabuilder-docs/plotting.md).
 
 ## Reference
 

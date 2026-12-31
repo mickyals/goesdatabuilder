@@ -15,6 +15,15 @@ from tests.test_queries import PAIR, POINT, index_reads, reads
 ATL_BOX = [30, -105, 0, 0]  # north, west, south, east
 
 
+def object_count(view, box):
+    """Count distinct physical C13/DQF objects touched by the native rectangle."""
+    count = 2
+    for dim, labels in (("y", box.row), ("x", box.column)):
+        stride = view.CMI_C13.chunksizes[dim][0]
+        count *= int(labels[-1]) // stride - int(labels[0]) // stride + 1
+    return count
+
+
 def check_atlantic(source, result):
     """Inverse-project every native centre independently of the selector's search bounds."""
     north, west, south, east = ATL_BOX
@@ -62,7 +71,7 @@ if __name__ == "__main__":
     atlantic = {"latitude": (south, north), "longitude": (west, east)}
     hour = slice("2024-06-28T18", "2024-06-28T18")
     start = perf_counter()
-    with reads() as opened, open_goes(os.environ["M041_ROOT"], orbital_slot="GOES-East", time=hour) as ds:
+    with reads() as opened, open_goes(os.environ["M041_ROOT"], orbital_slot="GOES-East", bands=[13], time=hour) as ds:
         print("Open seconds", perf_counter() - start)
         assert ds.source_sha256.values.item() == ref["file_sha256"] and not imagery(opened)
         print(
@@ -78,7 +87,7 @@ if __name__ == "__main__":
                     result = subset.compute()
                     end = perf_counter()
                 chunks = imagery(requests)
-                assert len(chunks) == len(set(chunks)) == (2 if region == "Toronto" else 80)
+                assert len(set(chunks)) == (2 if region == "Toronto" else object_count(ds, subset))
                 size = sum(p.stat().st_size for p in chunks)
                 print(region, selected - start, end - selected, len(chunks), size, len(pages), sum(pages))
                 if region == "Toronto":

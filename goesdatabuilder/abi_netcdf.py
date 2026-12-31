@@ -63,7 +63,29 @@ BRIGHTNESS_TEMP_BANDS = list(range(7, 17))
 ALL_BANDS = REFLECTANCE_BANDS + BRIGHTNESS_TEMP_BANDS
 
 CF_LINKS = ("coordinates", "bounds", "grid_mapping", "ancillary_variables")
-NATIVE_FIELDS = tuple(f"{prefix}_C{band:02d}" for band in ALL_BANDS for prefix in ("CMI", "DQF"))
+type Bands = list[int] | tuple[int, ...] | None
+
+
+def normalize_bands(bands: Bands = None) -> list[int]:
+    """Require a nonempty set of distinct ABI band numbers in canonical order."""
+    if bands is None:
+        return list(ALL_BANDS)
+    if (
+        not isinstance(bands, (list, tuple))
+        or not bands
+        or any(type(b) is not int or b not in ALL_BANDS for b in bands)
+        or len(set(bands)) != len(bands)
+    ):
+        raise ValueError("Expected distinct integer bands from 1 through 16")
+    return sorted(bands)
+
+
+def fields_for(bands: Bands = None) -> tuple[str, ...]:
+    """Preserve the image and its own categorical quality field together."""
+    return tuple(f"{prefix}_C{band:02d}" for band in normalize_bands(bands) for prefix in ("CMI", "DQF"))
+
+
+NATIVE_FIELDS = fields_for()
 
 
 @contextmanager

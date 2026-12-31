@@ -9,7 +9,17 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, VALID_ORBITAL_SLOTS, _axis, grid_id
+from goesdatabuilder.abi_netcdf import (
+    NATIVE_FIELDS,
+    VALID_ORBITAL_SLOTS,
+    Bands,
+    _axis,
+    fields_for,
+    grid_id,
+    open_abi_netcdf,
+    source_revision,
+)
+from goesdatabuilder.observation_catalog import inspect_packed_scan
 
 from .build_time_series import _PACKING, _check_membership, _compatibility, _preflight
 from .publication_index import Location, VerifiedStore, east_platform, entries
@@ -17,10 +27,20 @@ from .publish_generation import Publication, _current
 from .write_scan import _rename_time
 
 
-def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None)) -> xr.Dataset:
+def _select_pairs(ds: xr.Dataset, bands: Bands) -> xr.Dataset:
+    present = [name for name in NATIVE_FIELDS if name in ds]
+    wanted = (
+        fields_for(bands) if bands is not None else fields_for([int(n[-2:]) for n in present if n.startswith("CMI_")])
+    )
+    if missing := set(wanted) - set(present):
+        raise ValueError(f"Requested bands absent from this build: {sorted(missing)}")
+    return ds.drop_vars(set(present) - set(wanted))
+
+
+def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None), bands: Bands = None) -> xr.Dataset:
     """Restore CMI scalar types before xarray applies the scale and offset."""
-    selected = raw.isel(time=selection)
-    names = [name for name in NATIVE_FIELDS if name.startswith("CMI_")]
+    selected = _select_pairs(raw, bands).isel(time=selection)
+    names = [name for name in NATIVE_FIELDS if name in raw and name.startswith("CMI_")]
     if "packing_dtypes" in raw.attrs:
         types = raw.attrs["packing_dtypes"]
         if not isinstance(types, dict) or types.keys() != set(names):
@@ -40,6 +60,8 @@ def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None)) 
         types = {name: dict.fromkeys(_PACKING, "float32") for name in names}
 
     for name in names:
+        if name not in selected:
+            continue
         declarations = types[name]
         if not isinstance(declarations, dict) or declarations.keys() != set(_PACKING):
             raise ValueError(f"Invalid packing declarations for {name}")
@@ -57,7 +79,7 @@ def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None)) 
 
 @contextmanager
 def open_prepared_groups(
-    destination: str | Path, *, chunks: dict | None = None, decode_cf: bool = True
+    destination: str | Path, *, bands: Bands = None, chunks: dict | None = None, decode_cf: bool = True
 ) -> Iterator[dict[str, xr.Dataset]]:
     """Open an unpublished local candidate as one xarray view per compatible group.
 
@@ -86,13 +108,17 @@ def open_prepared_groups(
                 raise ValueError("Native revision order differs from the frozen plan")
             indices = [i for i, key in enumerate(members) if decisions[key]["status"] == "eligible"]
             selection = np.asarray(indices, dtype=np.intp)
-            views[group] = _decode_group(native, selection) if decode_cf else native.isel(time=selection)
+            views[group] = (
+                _decode_group(native, selection, bands)
+                if decode_cf
+                else _select_pairs(native, bands).isel(time=selection)
+            )
         yield views
 
 
 @contextmanager
 def open_published_groups(
-    root: Publication, *, chunks: dict | None = None, decode_cf: bool = True
+    root: Publication, *, bands: Bands = None, chunks: dict | None = None, decode_cf: bool = True
 ) -> Iterator[tuple[Location, dict[str, xr.Dataset]]]:
     """Yield the pinned generation Path or StorePath and its prepared xarray groups.
 
@@ -101,7 +127,7 @@ def open_published_groups(
     """
     dest, index = _current(root)
     if index is None:
-        with open_prepared_groups(dest, chunks=chunks, decode_cf=decode_cf) as groups:
+        with open_prepared_groups(dest, bands=bands, chunks=chunks, decode_cf=decode_cf) as groups:
             yield dest, groups
         return
 
@@ -120,7 +146,9 @@ def open_published_groups(
             ):
                 raise ValueError("Native revision order differs from the publication index")
             selection = np.asarray([i for i, v in positions if v[1]], dtype=np.intp)
-            groups[key] = _decode_group(ds, selection) if decode_cf else ds.isel(time=selection)
+            groups[key] = (
+                _decode_group(ds, selection, bands) if decode_cf else _select_pairs(ds, bands).isel(time=selection)
+            )
         yield dest, groups
 
 
@@ -151,6 +179,7 @@ def _orbital_view(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
 def _combine(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
     """Combine compatible quantities and preserve each scan's field-definition reference."""
     parts = []
+    definitions = {}
     for key, ds in groups.items():
         grid = ds.attrs["grid_id"]
         if grid_id(ds, ds) != grid or (parts and grid != parts[0].attrs["grid_id"]):
@@ -158,16 +187,31 @@ def _combine(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
         # Keep the coordinates that apply to this view. Per-group ancillary
         # metadata remains accessible through the pinned group_id(time).
         coords = ["observation_id", "source_sha256", "dataset_name", "time_bounds", "goes_imager_projection"]
-        part = ds[[*NATIVE_FIELDS, *coords]].reset_coords(drop=True).set_coords(coords)
-        if part.CMI_C01.chunks is None and part.sizes["time"]:
-            part = part.chunk(ds.CMI_C01.encoding["preferred_chunks"])
+        names = [name for name in NATIVE_FIELDS if name in ds]
+        if parts and set(names) != set(parts[0].data_vars):
+            raise ValueError("Incompatible band sets")
+        definitions[key] = {
+            name: {
+                "flag_values": np.asarray(ds[name].attrs["flag_values"]).tolist(),
+                "flag_meanings": ds[name].attrs["flag_meanings"],
+            }
+            for name in names
+            if name.startswith("DQF_")
+        }
+        part = ds[[*names, *coords]].reset_coords(drop=True).set_coords(coords)
+        if part[names[0]].chunks is None and part.sizes["time"]:
+            layout = ds[names[0]].encoding
+            chunks = layout.get("shards")
+            part = part.chunk(
+                dict(zip(("time", "y", "x"), chunks, strict=True)) if chunks else layout["preferred_chunks"]
+            )
         part = part.assign_coords(platform_id=ds.platform_id, group_id=("time", np.repeat(key, ds.sizes["time"])))
         for dim in ("x", "y"):
             _, edges = _axis(ds, dim)
             part[dim].attrs.update(
-                image_bounds=tuple(edges), scan_angle_step=ds[f"packed_{dim}"].encoding["scale_factor"]
+                image_bounds=tuple(edges), scan_angle_step=ds.get(f"packed_{dim}", ds[dim]).encoding["scale_factor"]
             )
-        for name in NATIVE_FIELDS:
+        for name in names:
             field = part[name]
             if parts and any(
                 field.attrs.get(k) != parts[0][name].attrs.get(k) for k in ("standard_name", "units", "cell_methods")
@@ -189,7 +233,7 @@ def _combine(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
         compat="equals",
         combine_attrs="drop_conflicts",
     )
-    result.attrs = {"orbital_slot": slot, "grid_id": parts[0].attrs["grid_id"]}
+    result.attrs = {"quality_definitions": definitions, "orbital_slot": slot, "grid_id": parts[0].attrs["grid_id"]}
     return result
 
 
@@ -209,7 +253,7 @@ def _bounds(time: slice | None) -> tuple[int | None, int | None]:
     return (None if start is None else pd.Timestamp(start).value, None if stop is None else pd.Timestamp(stop).value)
 
 
-def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, bounds: tuple) -> xr.Dataset:
+def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, bounds: tuple, bands: Bands) -> xr.Dataset:
     """Resolve time before opening arrays or building the selected Dask graph."""
     if index["unknown_orbit"]:
         raise ValueError("Missing or invalid orbital slot in prepared inventory")
@@ -243,7 +287,7 @@ def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, boun
                 if positions[-1] - positions[0] + 1 == len(rows)
                 else np.asarray(positions)
             )
-        ds = _decode_group(raw, selection)
+        ds = _decode_group(raw, selection, bands)
         if (
             ds.attrs["group_id"] != key
             or ds.attrs["grid_id"] != store.info["grid"]
@@ -262,7 +306,14 @@ def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, boun
     return result.isel(time=inverse)
 
 
-def open_goes(store: Publication, *, orbital_slot: str, time: slice | None = None) -> xr.Dataset:
+def open_goes(
+    store: Publication,
+    *,
+    orbital_slot: str,
+    time: slice | None = None,
+    bands: Bands = None,
+    expected_generation: str | None = None,
+) -> xr.Dataset:
     """Open a published orbital slot as a lazy, decoded, time-ordered xarray dataset.
 
     Parameters
@@ -274,6 +325,10 @@ def open_goes(store: Publication, *, orbital_slot: str, time: slice | None = Non
     orbital_slot : str
         Declared orbital slot, for example "GOES-East". East follows G16 before
         2025-04-07 15:10 UTC, then G19, by observation time.
+    bands : list of int, optional
+        Read only these pairs. Omission selects all pairs stored by the build.
+    expected_generation : str, optional
+        Require this generation name when resolving a recipe.
     time : slice, optional
         Inclusive UTC observation times. ISO strings may specify partial dates.
         Indexed publications resolve the range before constructing the arrays.
@@ -296,14 +351,36 @@ def open_goes(store: Publication, *, orbital_slot: str, time: slice | None = Non
         raise ValueError(f"Unknown orbital slot: {orbital_slot}")
     with ExitStack() as stack:
         bounds = _bounds(time)
-        generation, index = _current(store)
+        generation, index = _current(store, expected_generation=expected_generation)
         if index is None:
-            groups = stack.enter_context(open_prepared_groups(generation, chunks={}))
+            groups = stack.enter_context(open_prepared_groups(generation, bands=bands, chunks={}))
             result = _orbital_view(groups, orbital_slot)
             if time is not None:
                 result = result.sel(time=time)
         else:
-            result = _indexed_view(stack, generation, index, orbital_slot, bounds)
+            result = _indexed_view(stack, generation, index, orbital_slot, bounds, bands)
         result.attrs["generation"] = str(generation) if isinstance(generation, Path) else index["prepared_sha256"]
         result.set_close(stack.pop_all().close)
         return result
+
+
+@contextmanager
+def open_native_scan(path: str | Path, *, bands: Bands = None) -> Iterator[xr.Dataset]:
+    """Open one original as a one-time native view without applying preparation or orbit selection."""
+    with source_revision(Path(path)) as (digest, _), open_abi_netcdf(path) as raw:
+        decoded, record = inspect_packed_scan(raw, source_sha256=digest)
+        grid, group = _compatibility(raw, decoded)
+        attrs = record["global_attrs"]
+        names = fields_for(bands)
+        ds = decoded[[*names, "time_bounds"]].drop_vars("t")
+        ds = ds.chunk(decoded[names[0]].encoding.get("preferred_chunks", {"y": 452, "x": 452}))
+        ds = ds.expand_dims(time=[decoded.t.values])
+        ds.time.attrs = decoded.t.attrs.copy()
+        for key in ("goes_imager_projection", "x_image_bounds", "y_image_bounds"):
+            ds[key] = decoded.variables[key]
+        for name in names:
+            ds[name].attrs = _rename_time({k: v for k, v in ds[name].attrs.items() if not k.startswith("percent_")})
+        for key in ("observation_id", "source_sha256", "dataset_name", "platform_id"):
+            ds[key] = ("time", [attrs[key]])
+        ds.attrs = {"grid_id": grid}
+        yield _combine({group: ds}, attrs["orbital_slot"])
