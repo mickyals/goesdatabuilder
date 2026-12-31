@@ -1,0 +1,187 @@
+"""Publish a verified native generation on a bounded local POSIX filesystem."""
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+import netCDF4
+import numpy as np
+import xarray as xr
+
+from goesdatabuilder.abi_netcdf import (
+    BRIGHTNESS_TEMP_BANDS,
+    NATIVE_FIELDS,
+    source_revision,
+)
+from goesdatabuilder.observation_catalog import _disk_metadata
+
+from .build_time_series import (
+    Inventory,
+    _check_catalog,
+    _check_membership,
+    _coordinator,
+    _plan,
+    _preflight,
+    _ScanHeader,
+    _slot_catalog,
+    _sync,
+    _write_json,
+)
+from .write_scan import _rename_time
+
+
+def _generation(root: Path, name: str) -> Path:
+    if os.name != "posix":
+        raise OSError("Publication requires a local POSIX directory")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
+        raise ValueError("Expected a single generation name")
+    dest = root / "generations" / name
+    for directory in (root, dest.parent, dest):
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f"Expected a local directory without links: {directory}")
+    return dest.resolve(strict=True)
+
+
+def _record(dest: Path) -> dict:
+    index = dest / "prepared.json"
+    if index.is_symlink() or not index.is_file():
+        raise ValueError("No prepared membership for this generation")
+    return {"format": 1, "generation": dest.name, "prepared_sha256": hashlib.sha256(index.read_bytes()).hexdigest()}
+
+
+def _current(root: Path) -> Path:
+    """Read the pointer exactly once. Subsequent opens use only this physical path."""
+    path = root / "CURRENT.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("No published collection")
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict):
+        raise ValueError("Invalid publication pointer")
+    dest = _generation(root, record.get("generation"))
+    seal = dest / "verified.json"
+    if record != _record(dest) or seal.is_symlink() or not seal.is_file() or json.loads(seal.read_bytes()) != record:
+        raise ValueError("Published generation differs from its verification record")
+    return dest
+
+
+def _check_chunks(path: Path, group: xr.Dataset) -> None:
+    """Missing chunks can decode as genuine zeros. Check their physical addresses."""
+    ny, nx = group.sizes["y"], group.sizes["x"]
+    cy, cx = min(ny, 452), min(nx, 452)
+    keys = {
+        f"{k}/{i}/{j}"
+        for k in range(group.sizes["time"])
+        for i in range((ny + cy - 1) // cy)
+        for j in range((nx + cx - 1) // cx)
+    }
+    for name in NATIVE_FIELDS:
+        root = path / name / "c"
+        if (
+            group[name].encoding["chunks"] != (1, cy, cx)
+            or {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} != keys
+        ):
+            raise ValueError(f"Unexpected chunk layout for {path.name} {name}")
+
+
+def _verify_slot(group: xr.Dataset, slot: int, digest: str, header: _ScanHeader, dest: Path) -> bool:
+    """Reopen signed NetCDF codes independently of the writer and check every native pair."""
+    actual = group.isel(time=slice(slot, slot + 1)).drop_vars(NATIVE_FIELDS)
+    actual.attrs = {}
+    if not actual.identical(header.metadata):
+        raise ValueError(f"Stored axes, time or metadata differ for {digest}")
+    record = header.record
+    _disk_metadata(record, header.navigation, group.attrs["grid_id"])
+    with source_revision(header.path) as (revision, _), netCDF4.Dataset(header.path, "r") as source:
+        if revision != digest:
+            raise ValueError(f"Source changed during verification for {digest}")
+        source.set_auto_maskandscale(False)
+        for stats in record["band_statistics"]:
+            band = stats["band"]
+            cmi, dqf = source[f"CMI_C{band:02d}"], source[f"DQF_C{band:02d}"]
+            pair = []
+            for field in (cmi, dqf):
+                name = field.name
+                shape, dtype, attrs = header.fields[name]
+                data = group[name]
+                if (
+                    data.dims != ("time", "y", "x")
+                    or data.shape != (group.sizes["time"], *shape)
+                    or data.dtype != dtype
+                ):
+                    raise ValueError(f"Stored field definition differs for {digest} {name}")
+                try:
+                    np.testing.assert_equal(data.attrs, _rename_time(attrs), err_msg=name)
+                except AssertionError as error:
+                    raise ValueError(f"Stored field attributes differ for {digest} {name}") from error
+                field.set_var_chunk_cache(size=4 * 1024 * 1024)
+                raw = field[:]
+                if not np.array_equal(data[slot].values, raw):
+                    raise ValueError(f"Stored codes differ from source for {digest} {name}")
+                pair.append(raw)
+            # Count each declared, non-fill flag independently of the writer's
+            # stripe mask. Include exclusions in the same source comparison.
+            x, q = pair
+            flags = set(dqf.flag_values) - {dqf._FillValue}
+            missing = x == cmi._FillValue
+            missing_q = np.count_nonzero(q == dqf._FillValue)
+            valid = sum(np.count_nonzero(q == f) for f in flags)
+            stats.update(
+                joint_observed_count=sum(np.count_nonzero((q == f) & ~missing) for f in flags),
+                cmi_missing_count=np.count_nonzero(missing),
+                dqf_missing_count=missing_q,
+                dqf_undeclared_count=q.size - missing_q - valid,
+            )
+    _check_catalog(dest / "catalog" / digest, _slot_catalog(record))
+    return all(
+        stats["joint_observed_count"] > 0
+        for stats in record["band_statistics"]
+        if stats["band"] in BRIGHTNESS_TEMP_BANDS
+    )
+
+
+def publish_generation(root: str | Path, generation: str, *, sources: Inventory) -> Path:
+    """Verify a prepared generation against its local originals and switch CURRENT.json.
+
+    Build into root/generations/<generation> first. Keep that directory and all
+    previously published generations unchanged. The atomic rename is the reader
+    transition. A failed directory sync after rename can leave the new pointer
+    visible, so inspect it before retrying. No generation is deleted.
+    """
+    root = Path(root).absolute()
+    dest = _generation(root, generation)
+    current = root / "CURRENT.json"
+    seal = dest / "verified.json"
+    with _coordinator(root), _coordinator(dest):
+        previous = _current(root) if current.exists() or current.is_symlink() else None
+        record = _record(dest)
+        headers = {}
+        plan = _plan(sources, None, headers)
+        manifest, receipts, _ = _preflight(dest, plan)
+        decisions = _check_membership(dest, manifest, receipts)
+        if seal.exists() and json.loads(seal.read_bytes()) != record:
+            raise ValueError("Verified generation changed")
+        if previous == dest:
+            _sync(root)
+            return dest
+        for key, members in plan["groups"].items():
+            path = dest / "groups" / f"{key}.zarr"
+            with xr.open_zarr(path, chunks=None, decode_cf=False, consolidated=False) as group:
+                grid = plan["slots"][members[0]]["grid"]
+                if group.attrs != {"group_id": key, "grid_id": grid} or group.sizes["time"] != len(members):
+                    raise ValueError(f"Unexpected native group {key}")
+                _check_chunks(path, group)
+                for slot, digest in enumerate(members):
+                    eligible = _verify_slot(group, slot, digest, headers[digest], dest)
+                    if eligible != (decisions[digest]["status"] == "eligible"):
+                        raise ValueError(f"Prepared selection differs from source support for {digest}")
+        if _record(dest) != record:
+            raise ValueError("Prepared membership changed during verification")
+        if not seal.exists():
+            _write_json(seal, record)
+        _sync(dest)
+        _sync(dest.parent)
+        _sync(root)
+        _write_json(current, record)
+    return dest

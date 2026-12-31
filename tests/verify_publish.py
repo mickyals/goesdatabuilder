@@ -14,16 +14,17 @@ import numpy as np
 
 from goesdatabuilder import (
     GOESMetadataCatalog,
-    build_native_collection,
-    open_published_collection,
-    publish_collection,
+    build_time_series,
+    open_published_groups,
+    publish_generation,
 )
-from goesdatabuilder.store.datasets import native_collection, publication
+from goesdatabuilder.zarr_store import build_time_series as series_writer
+from goesdatabuilder.zarr_store import publish_generation as publication
 from tests.reference import DAYLIGHT, verified_inventory
 from tests.test_prepared import restored
-from tests.verify_collection import audit
 from tests.verify_prepared import expected_membership, reference_counts
 from tests.verify_resume import CASES, TARGET, run
+from tests.verify_time_series import audit
 
 checks = TestCase()
 
@@ -88,8 +89,8 @@ def compare(root, name):
     sources = inputs(name)
     counts = reference_counts(sources, "original")
     with (
-        open_published_collection(root, decode_cf=False) as packed,
-        open_published_collection(root) as decoded,
+        open_published_groups(root, decode_cf=False) as packed,
+        open_published_groups(root) as decoded,
     ):
         dest, groups = decoded
         checks.assertEqual(packed[0], dest)
@@ -120,12 +121,12 @@ def check_partial(root):
     checks.assertTrue((group / "CMI_C01/c/1/0/0").is_file())
     checks.assertFalse((group / "DQF_C01/c/1").exists())
     with checks.assertRaisesRegex(ValueError, "No prepared membership"):
-        publish_collection(root, "second", sources=inventory("second"))
+        publish_generation(root, "second", sources=inventory("second"))
     checks.assertEqual(pointer.read_bytes(), before)
     checks.assertFalse((dest / "verified.json").exists())
     with checks.assertRaisesRegex(ValueError, "immutable"):
-        build_native_collection(inventory("first"), root / "generations/first", prepare=True)
-    with open_published_collection(root) as old:
+        build_time_series(inventory("first"), root / "generations/first", prepare=True)
+    with open_published_groups(root) as old:
         control(old, "first")
     print("Partial second generation refused", flush=True)
 
@@ -140,17 +141,17 @@ def damaged(root):
     with restored(table):
         table.write_bytes(table.read_bytes()[:-1])
         with checks.assertRaisesRegex(ValueError, "completion evidence"):
-            publish_collection(root, "second", sources=inventory("second"))
+            publish_generation(root, "second", sources=inventory("second"))
     checks.assertFalse((dest / "verified.json").exists())
     checks.assertEqual(pointer.read_bytes(), before)
-    with open_published_collection(root) as old:
+    with open_published_groups(root) as old:
         control(old, "first")
     print("Damaged second generation refused", flush=True)
 
 
 def stop_at_switch(root):
     replace = Path.replace
-    sync = native_collection._sync
+    sync = series_writer._sync
     synced = []
 
     def trace(path):
@@ -170,10 +171,10 @@ def stop_at_switch(root):
 
     with (
         patch.object(Path, "replace", stop),
-        patch.object(native_collection, "_sync", trace),
+        patch.object(series_writer, "_sync", trace),
         patch.object(publication, "_sync", trace),
     ):
-        publish_collection(root, "second", sources=inventory("second"))
+        publish_generation(root, "second", sources=inventory("second"))
     checks.fail("pointer was not replaced")
 
 
@@ -183,8 +184,8 @@ def switch(root):
     checks.assertEqual(read(pointer)["generation"], "first")
     checks.assertEqual(read(root / "CURRENT.partial")["generation"], "second")
     with (
-        open_published_collection(root) as old,
-        open_published_collection(root, chunks={}, decode_cf=False) as lazy,
+        open_published_groups(root) as old,
+        open_published_groups(root, chunks={}, decode_cf=False) as lazy,
     ):
         # Resolve times first, leaving the pixels unread until after publication.
         key = next(k for k, group in old[1].items() if group.sizes["time"] == 3)
@@ -197,7 +198,7 @@ def switch(root):
         checks.assertEqual(old[1][key].time.values[1], timestamp)
         control(old, "first")
         control(lazy, "first", packed=True)
-        with open_published_collection(root) as fresh:
+        with open_published_groups(root) as fresh:
             control(fresh, "second")
     print("Both old readers stayed pinned across the switch", flush=True)
 
@@ -209,12 +210,12 @@ if __name__ == "__main__":
     root, phase = Path(sys.argv[1]).resolve(), sys.argv[2]
 
     if phase == "build":
-        build_native_collection(inventory("first"), root / "generations/first", prepare=True)
+        build_time_series(inventory("first"), root / "generations/first", prepare=True)
     elif phase == "interrupt":
         run(root / "generations/second", "field", 75, prepare=True)
     elif phase == "publish":
         name = sys.argv[3]
-        print(publish_collection(root, name, sources=inventory(name)), read(root / "CURRENT.json"), flush=True)
+        print(publish_generation(root, name, sources=inventory(name)), read(root / "CURRENT.json"), flush=True)
     elif phase == "compare":
         compare(root, sys.argv[3])
     elif phase == "partial":

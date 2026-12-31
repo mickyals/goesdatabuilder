@@ -13,7 +13,7 @@ import xarray as xr
 
 from tests.full_disk_reference import source_counts
 from tests.reference import DAYLIGHT, DOCS, records, verified_inventory
-from tests.verify_collection import audit
+from tests.verify_time_series import audit
 
 TRIALS = {"emissive": DAYLIGHT, "reflective": "G16-20240628-04"}
 
@@ -50,13 +50,13 @@ def inputs(root, trial, *, create=False):
 
 
 def build(root, trial):
-    from goesdatabuilder import build_native_collection
+    from goesdatabuilder import build_time_series
 
     if root.exists():
         raise FileExistsError(root)
     sources = inputs(root, trial, create=True)
     inventory = {row["case_id"]: p for p, row in reversed(sources.items())}
-    build_native_collection(inventory, root, prepare=True)
+    build_time_series(inventory, root, prepare=True)
     index = json.loads((root / "prepared.json").read_text())
     print(index, flush=True)
 
@@ -119,7 +119,7 @@ def check_queries(ds, rows, trial):
 
 
 def check_prepared(root, trial):
-    from goesdatabuilder import GOESMetadataCatalog, open_prepared_collection
+    from goesdatabuilder import GOESMetadataCatalog, open_prepared_groups
 
     sources = inputs(root, trial)
     counts = reference_counts(sources, trial)
@@ -138,8 +138,8 @@ def check_prepared(root, trial):
     print("Coverage-start and observation-time controls passed", flush=True)
     views = {}
     with (
-        open_prepared_collection(root, chunks=None, decode_cf=False) as packed,
-        open_prepared_collection(root, chunks=None) as decoded,
+        open_prepared_groups(root, chunks=None, decode_cf=False) as packed,
+        open_prepared_groups(root, chunks=None) as decoded,
     ):
         assert set(packed) == set(decoded) == set(plan["groups"])
         for group, members in plan["groups"].items():
@@ -158,9 +158,9 @@ def check_prepared(root, trial):
                 views[row["file_sha256"]] = packed[group].isel(time=sel), ds.isel(time=sel)
             if len(members) == 4:
                 check_queries(ds, rows, trial)
-                with xr.open_zarr(root / "groups" / f"{group}.zarr", chunks=None, consolidated=False) as native:
-                    assert native.sizes["time"] == 4
-                    control = native.isel(time=1, y=681, x=slice(4501, 4503))
+                with xr.open_zarr(root / "groups" / f"{group}.zarr", chunks=None, consolidated=False) as physical:
+                    assert physical.sizes["time"] == 4
+                    control = physical.isel(time=1, y=681, x=slice(4501, 4503))
                     paired = sum(
                         np.isfinite(control[f"CMI_C{b:02d}"].values)
                         & np.isin(control[f"DQF_C{b:02d}"].values, control[f"DQF_C{b:02d}"].attrs["flag_values"])

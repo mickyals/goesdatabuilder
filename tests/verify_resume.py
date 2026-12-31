@@ -16,26 +16,27 @@ TARGET = next(row["file_sha256"] for row in CASES if row["case_id"] == DAYLIGHT)
 
 def worker(dest, phase, prepare=False):
     import netCDF4
+    import zarr
 
-    from goesdatabuilder import GOESMetadataCatalog, build_native_collection
-    from goesdatabuilder.store.datasets import native_collection as native
-    from goesdatabuilder.store.zarrstore import ZarrStoreBuilder
+    from goesdatabuilder import GOESMetadataCatalog, build_time_series
+    from goesdatabuilder.zarr_store import build_time_series as series_writer
 
     netCDF4.set_chunk_cache(size=4 * 1024 * 1024)
     sources = {r["case_id"]: p for p, r in verified_inventory().items()}
     if phase in ("restart", "replay"):
         sources = dict(reversed(sources.items()))
-    field_write = native._write_field
+    field_write = series_writer._write_field
     to_csv = GOESMetadataCatalog.to_csv
-    save = native._save_catalog
+    save = series_writer._save_catalog
     written = []
 
     def write(store, field, slot):
-        field_write(store, field, slot)
-        written.append((store.root.attrs["group_id"], slot, field.name))
-        if phase == "field" and field.name == "CMI_C01" and store.get_array("source_sha256")[slot] == TARGET:
+        array = field_write(store, field, slot)
+        written.append((store.attrs["group_id"], slot, field.name))
+        if phase == "field" and field.name == "CMI_C01" and store["source_sha256"][slot] == TARGET:
             print("Stopping after first CMI, before its DQF", flush=True)
             os._exit(75)
+        return array
 
     def export(catalog, path):
         to_csv(catalog, path)
@@ -53,15 +54,15 @@ def worker(dest, phase, prepare=False):
 
     before = {p.stem: p.stat().st_mtime_ns for p in (dest / "complete").glob("*.json")}
     with (
-        patch.object(native, "_write_field", write),
+        patch.object(series_writer, "_write_field", write),
         patch.object(GOESMetadataCatalog, "to_csv", export),
-        patch.object(native, "_save_catalog", persist),
+        patch.object(series_writer, "_save_catalog", persist),
     ):
         if phase == "replay":
-            with patch.object(ZarrStoreBuilder, "write_array", side_effect=AssertionError("rewrote a completed slot")):
-                build_native_collection(sources, dest, prepare=prepare)
+            with patch.object(zarr.Array, "__setitem__", side_effect=AssertionError("rewrote a completed slot")):
+                build_time_series(sources, dest, prepare=prepare)
         else:
-            build_native_collection(sources, dest, prepare=prepare)
+            build_time_series(sources, dest, prepare=prepare)
     plan = json.loads((dest / "manifest.json").read_text())["plan"]
     expected = {
         (slot["group"], slot["slot"], field)

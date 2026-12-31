@@ -9,9 +9,16 @@ from unittest.mock import patch
 
 import netCDF4
 import pandas as pd
+import xarray as xr
 
-from goesdatabuilder import GOESMetadataCatalog, GOESMultiCloudObservation, plan_native, read_native_point
-from goesdatabuilder.data.goes.multicloudcatalog import _band_support
+from goesdatabuilder import (
+    GOESMetadataCatalog,
+    inspect_packed_scan,
+    open_abi_netcdf,
+    plan_time_series,
+    read_native_point,
+)
+from goesdatabuilder.observation_catalog import _band_support
 from tests.reference import DOCS, records, verified_inventory
 
 RUNS = DOCS / "runs"
@@ -24,11 +31,23 @@ class FullDisk(unittest.TestCase):
     def setUpClass(cls):
         cls.sources = verified_inventory()
         cls.paths = list(cls.sources)
-        cls.plan = plan_native({r["case_id"]: p for p, r in reversed(cls.sources.items())})
+        cls.plan = plan_time_series({r["case_id"]: p for p, r in reversed(cls.sources.items())})
 
     def test_selected_revision(self):
-        with GOESMultiCloudObservation(self.paths[2:4], validate=False) as scans:
-            selected = scans.isel_time(1)
+        with xr.open_dataset(self.paths[2], chunks={}) as first, xr.open_dataset(self.paths[3], chunks={}) as second:
+            scans = xr.concat(
+                [
+                    ds[["CMI_C13", "DQF_C13", "goes_imager_projection", "x_image_bounds", "y_image_bounds"]]
+                    .rename(t="time")
+                    .assign(observation_id=ds.attrs["id"], dataset_name=ds.attrs["dataset_name"])
+                    for ds in (first, second)
+                ],
+                dim="time",
+                coords="minimal",
+                compat="equals",
+                join="exact",
+            )
+            selected = scans.isel(time=1)
             expected = self.sources[self.paths[3]]
             selected.attrs["source_sha256"] = self.paths[2].parent.name
             point = read_native_point(selected, 13, latitude=43.65, longitude=-79.38)
@@ -42,8 +61,8 @@ class FullDisk(unittest.TestCase):
 
     def test_metadata_only_is_unresolved(self):
         with (
-            patch("goesdatabuilder.data.goes.multicloudcatalog._band_support", side_effect=AssertionError),
-            patch("goesdatabuilder.data.goes.multicloudcatalog.daylight_counts", side_effect=AssertionError),
+            patch("goesdatabuilder.observation_catalog._band_support", side_effect=AssertionError),
+            patch("goesdatabuilder.observation_catalog.daylight_counts", side_effect=AssertionError),
         ):
             catalog = GOESMetadataCatalog().scan_files(self.paths[:1], hash_sources=True)
         self.assertEqual(len(catalog), 1)
@@ -52,11 +71,11 @@ class FullDisk(unittest.TestCase):
         self.assertEqual(catalog.full_disk_selection(self.plan).status.tolist(), ["unresolved"] * 6)
 
     def test_packed_controls(self):
-        with GOESMultiCloudObservation.open_source(self.paths[0]) as raw:
+        with open_abi_netcdf(self.paths[0]) as raw:
             # Real zero reflectance with DQF 2 counts as a recorded pair.
             pixel = raw.isel(y=[641], x=[3094])
             self.assertEqual(_band_support(pixel.CMI_C01, pixel.DQF_C01)["joint_observed_count"], 1)
-        with GOESMultiCloudObservation.open_source(self.paths[3]) as raw:
+        with open_abi_netcdf(self.paths[3]) as raw:
             pixels = raw.isel(y=[681], x=slice(4501, 4503))
             for i, n in enumerate((16, 15)):
                 cell = pixels.isel(x=[i])
@@ -76,13 +95,11 @@ class FullDisk(unittest.TestCase):
             self.assertEqual(_band_support(pixels.CMI_C15, flags), dict(zip(COUNTS, [0, 1, 0, 1], strict=True)))
             raw.band_id_C01.load().values[...] = 2
             with self.assertRaisesRegex(ValueError, "band ID"):
-                GOESMetadataCatalog().inspect_native(raw, source_sha256=self.paths[3].parent.name)
+                inspect_packed_scan(raw, source_sha256=self.paths[3].parent.name)
             raw.band_id_C01.values[...] = 1
             raw.CMI_C01.attrs["ancillary_variables"] = "DQF_C01 DQF_C02"
             with self.assertRaisesRegex(ValueError, "own quality"):
-                GOESMetadataCatalog().inspect_native(
-                    raw, source_sha256=self.paths[3].parent.name, measure_full_disk=True
-                )
+                inspect_packed_scan(raw, source_sha256=self.paths[3].parent.name, measure_full_disk=True)
 
     def test_reflective_fill_copy(self):
         """Inject a whole-disk loss in a private copy. This is no evidence about natural darkness."""
@@ -96,7 +113,7 @@ class FullDisk(unittest.TestCase):
                     for name in ("CMI", "DQF"):
                         field = ds[f"{name}_C{band:02d}"]
                         field[:] = field._FillValue
-            plan = plan_native({"injected": copy})
+            plan = plan_time_series({"injected": copy})
             self.assertNotIn(plan["inventory"]["injected"], self.plan["slots"])
             catalog = GOESMetadataCatalog().scan_files([copy], measure_full_disk=True)
             self.assertEqual(len(catalog), 1, catalog.validation_errors)

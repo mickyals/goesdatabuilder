@@ -1,0 +1,110 @@
+# GOESMetadataCatalog
+
+Use `GOESMetadataCatalog` to inspect GOES ABI MCMIP NetCDF headers and scalar metrics. Request `measure_full_disk=True` to measure the 16 pairs and daylight on the original fixed grid. The catalog reads one file at a time. It does not regrid pixels, choose between rival scans, or assign Zarr slots.
+
+## Export and rediscover inputs
+
+Use a new catalog directory for the first export. This example takes the six originals in the verified digest cache from the [M02 run](refactor/runs/2026-12-29-catalog.md). Run from the repository root with `M02_CACHE` set.
+
+```python
+import csv
+import os
+from pathlib import Path
+
+from goesdatabuilder import GOESMetadataCatalog, discover_goes_files
+
+cache = Path(os.environ["M02_CACHE"])
+with open("goesdatabuilder-docs/refactor/goes16-point-checks.csv", newline="") as stream:
+    rows = list(csv.DictReader(stream))
+sources = [cache / row["file_sha256"] / Path(row["url"]).name for row in rows]
+
+catalog = GOESMetadataCatalog().scan_files(sources, hash_sources=True)
+print(catalog.summary())
+if not catalog.validation_errors.empty:
+    raise ValueError(catalog.validation_errors)
+assert set(catalog.observations.source_sha256) == {row["file_sha256"] for row in rows}
+
+out = Path("output/six-scans")
+catalog.to_csv(out)
+reloaded = GOESMetadataCatalog.from_csv(out)
+files = discover_goes_files(out)
+assert len(files) == len(reloaded) == 6
+```
+
+`scan_directory(directory, pattern="**/*.nc", hash_sources=True)` discovers files by glob and requests a digest for each candidate. Repeated calls to `scan_files` or `scan_directory` accumulate candidates. A repeated observation does not establish another hour of data.
+
+## Inspect a single source
+
+```python
+import xarray as xr
+
+from goesdatabuilder import GOESMetadataCatalog, inspect_decoded_scan, open_abi_netcdf
+
+catalog = GOESMetadataCatalog()
+record = catalog.scan_file(files[0], hash_source=True)
+if record is None:
+    raise ValueError(catalog.validation_errors)
+
+with open_abi_netcdf(files[0]) as raw:
+    inspected = inspect_decoded_scan(
+        xr.decode_cf(raw), source_sha256=record["global_attrs"]["source_sha256"]
+    )
+    assert inspected["data_quality"] == record["data_quality"]
+```
+
+`scan_file` checks the path, opens and closes the file, and adds the path and file size to the returned metadata. `inspect_decoded_scan` accepts a decoded, caller-owned NetCDF dataset. It expects any supplied SHA-256 to have been measured independently. Neither call adds a successful file to the accumulated tables.
+
+A missing orbital slot is recorded as an inspection issue. An orbital reader rejects an unknown slot and never infers it from the satellite. An invalid ID, missing source name, inconsistent orbital metadata or a dangling CF reference fails inspection. A declared CMI ancillary link has to include its own DQF. `scan_file` records failures and returns `None`. A batch continues with the remaining paths. Missing optional outlier counts and anomalous times remain attached to the scan as inspection issues. No primary measurement is replaced.
+
+## Identity and tables
+
+Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band` to select one field's statistics. The original name is the source declaration, independent of the current file path. The default metadata scan leaves the digest missing to avoid a full byte pass. To distinguish files that share declarations, request hashing and compare the result with the trusted manifest. Identical or conflicting candidates remain available for subsequent planning.
+
+| File | Contents |
+|---|---|
+| `observations.csv` | Promoted source attributes, absolute path, size in MiB, timestamp, bounds, digest and `inspection_issues` as a JSON list |
+| `band_statistics.csv` | 16 rows per scan with the band number, CMI and DQF presence, reported min, max, mean, standard deviation and nullable outlier count |
+| `global_data_quality.csv` | Source identity and the reported GRB and L0 error percentages |
+| `validation_errors.csv` | Rejected paths, error messages and timestamps. A clean export may omit this table. |
+
+The `observations`, `band_statistics`, `data_quality` and `validation_errors` properties return copies. The min, max, mean, standard deviation, outlier count and error percentages are the scalars reported by the source. A non-fill statistic can fall outside its declared range. The catalog keeps that value without clipping it or substituting a newly computed statistic.
+
+### What a catalogue row can establish
+
+`has_cmi` and `has_dqf` indicate field presence. Reported means and error rates do not measure joint support. Use the [full-disk example](../README.md#measure-full-disk-support-and-daylight) for that question. Use a new directory for this schema.
+
+`scan_file`, `scan_files` and `scan_directory` accept `measure_full_disk=True`. Each measured scan takes a SHA-256 byte pass and one packed NetCDF open. It checks the full ordered axes and field links, reads aligned strips of both fields and measures daylight from the scan geometry. With an already open packed dataset and a digest you have verified independently, `decoded, record = inspect_packed_scan(raw, source_sha256=digest, measure_full_disk=True)` performs the same inspection. Use the decoded view before closing the source. The planner and writer recheck revisions independently.
+
+| Location | Measured evidence |
+|---|---|
+| Both tables | `grid_id` from the same ordered axes and projection as the time series plan, and `support_rule=abi-full-disk-joint-v1` |
+| `observations.csv` | `grid_height`, `grid_width`, `daylight_method`, `earth_pixel_count`, `daylight_pixel_count`, `daylight_fraction` |
+| `band_statistics.csv` | `joint_observed_count`, `cmi_missing_count`, `dqf_missing_count`, `dqf_undeclared_count` |
+
+Support counts use the entire native rectangle, including space. Joint support requires non-fill CMI with its own non-fill declared DQF at the same address. Missing counts refer to each field’s signed fill code. An undeclared non-fill flag has its own count. Preserve measured zeroes and all native flags. These counts do not impose a DQF 0 filter.
+
+`daylight_fraction` is `daylight_pixel_count / earth_pixel_count` in [0, 1]. The [geometric method](refactor/GOES-refactor-framework.md#prepared-timesteps) excludes space and uses the decoded scan time. The formula does not inspect brightness or flags. Time issues leave illumination unmeasured. Missing optional outlier counts do not invalidate the observation.
+
+`full_disk_selection(plan)` takes a [time series plan](../README.md#plan-native-groups) and returns one decision per unique revision. It leaves the catalogue intact. Inventory labels with no file remain gaps in the plan. Keep the decision table with that plan.
+
+- **Eligible** requires an unambiguous revision, a keyed global quality record and all 16 measured CMI/DQF pairs. C01–C06 may have zero joint support. Each of C07–C16 requires a positive count.
+- **Excluded** identifies the emissive bands with confirmed zero support.
+- **Unresolved** means the evidence is missing, ambiguous or inconsistent. Check the source and rerun the measurement. The loader also rejects orphaned revision keys. Neither a blank count nor a failed extraction establishes zero support.
+
+Daylight fraction never filters a scan. Counts describe the source. Independent comparison with all stored fields and the planned bindings is still required before publication.
+
+For a [prepared collection](../README.md#open-a-prepared-collection), the writer measures support and daylight while preserving the native scans. Each committed revision owns its three CSV tables in `catalog/<source_sha256>/`. Preparation reloads those records together and calls `full_disk_selection` once over the inventory. An excluded revision retains its native slot, catalogue and reason. A failed extraction or missing decision blocks preparation. A plain catalogue export alone cannot establish completed storage.
+
+### Times and queries
+
+- `time` preserves the decoded observation coordinate `t`. `time_bounds_start` and `time_bounds_end` preserve its bounds.
+- `time_coverage_start`, `time_coverage_end` and `date_created` come from the global attributes. Their precision can differ from that of the coordinate bounds.
+- The catalog uses UTC. `get_files_for_period(start, end, orbital_slot="GOES-East")` tests the global coverage **start** inclusively. Naive query times mean UTC. `get_files_for_period(platform_id="G16")` and `get_valid_files()` return lists of paths.
+
+## Compatibility and failure boundaries
+
+`csv_exists(out)` checks for `observations.csv`, which is sufficient for path discovery. `csv_exists(out, all_files=True)` checks the physical presence of all four files. `files_from_csv(out)` reads only paths. `from_csv(out)` accepts an absent or empty error table and checks metric references in revision-keyed exports. Supply the directory explicitly as a string or `Path`.
+
+Legacy quality CSVs lack an observation key. They remain readable without assigning identities by row position. Rescan original files into a new directory to obtain keyed metrics. Keep the old directory for comparison.
+
+`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. An empty snapshot cannot silently leave old observation or metric rows in place. A crash during a multi-file write can still leave a partial snapshot. Only the [generation publisher](../README.md#publish-a-local-collection) checks the full relationship between committed slots, their catalogues and the source files before making them visible together.

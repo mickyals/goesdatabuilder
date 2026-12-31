@@ -1,10 +1,24 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M03 native queries**
+**30 December 2026 · M03.5 architectural consolidation**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**M03.5 · Working tree on `refactor/native-goes-zarr` from `e803ccf901ec286956fea2abeae2e7c092121921`.** The [decision](GOES-refactor-framework.md#architectural-consolidation) retires the append pipeline, generic store builder, configuration hierarchy and observation and regridding wrappers. Use the [migration guide](../migration.md) to find the replacement for each operation. The [representation invariants](GOES-refactor-framework.md#representation-invariants) specify what the stored arrays, revision keys, catalogue, planned slots, selections and interpolation contributors must mean.
+
+**Verification passed locally.** All 49 tests passed across the wheel runs, including the prepared tests repeated after two omitted reference CSVs were supplied to the scratch copy. The interrupted build rewrote 96 pending fields, then zero on replay. All 28,552 files matched the earlier six-scan generation. An independent comparison checked 5,648,596,992 codes and masks against the [six verified originals](goes16-point-checks.csv). The [ledger](runs/2026-12-30-consolidation.csv) still has 18 passes and eight unrun cases. See the [run record](runs/2026-12-30-consolidation.md) and [protocol](REAL-DATA.md#architectural-consolidation).
+
+**Distinguishing checks.** The historical reader recovered the original regional product made with the previous writer. A same-shape interpolation trial exposed a coordinate-name collision. Distinct target axes now preserve the source centres. The RGB display now draws the supplied geography, including the northern first row of the Toronto window. See the [failures and corrections](runs/2026-12-30-consolidation.md#failures-and-corrections).
+
+**Next discussion.** Review the interface and evidence before M04. Opening a generation still reads all encoded commitments. Agree on the backend and integrity requirements before measuring RATE or DRIFT on a separate verified interval. Full-file checks for G18 and G19, derived product policy and production release remain open. Multiple incompatible geometries still require separate group views.
+
+### Start here
+
+Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [current commands](runs/2026-12-30-consolidation.md#commands). Commands in older records refer to their own revisions.
+
+## Previous handoff · M03
 
 **M03 passed locally.** Working changes on `refactor/native-goes-zarr` from PUBLISH commit `ba611baa94c2af35e06d90466e5b55bca2e59b55`. SERIES, BOX, DOMAIN and READS passed on the [six originals](goes16-point-checks.csv) and the retained six-scan generation. The [ledger](runs/2026-12-30-queries.csv) has 18 passes and eight unrun cases. See the [run record](runs/2026-12-30-queries.md), [example](../../README.md#select-a-native-region-through-time), [decision](GOES-refactor-framework.md#orbital-slot-queries) and [protocol](REAL-DATA.md#orbital-slot-and-geographic-queries).
 
@@ -14,7 +28,7 @@
 
 **Next discussion.** Each local open still hashes about 2.16 GB in this six-scan trial. The Toronto point and small box each read about 1.51 MB of science chunks for the six C13 pairs. Discuss the integrity cost and the intended backend before M04 RATE and DRIFT. That work requires a separate verified interval and authorised destinations. Full-file G18 and G19 comparisons, derived interpolation policy and production cutover remain open.
 
-### Start here
+### Earlier M03 checkout instructions
 
 Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and local changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [existing environment](runs/2026-12-29-group.md#commands-and-settings) and [M03 commands](runs/2026-12-30-queries.md#commands). Keep generation directories unchanged. All source data and scratch runs stay outside Git.
 
@@ -56,7 +70,7 @@ Use the single `goesdatabuilder-native` checkout. Check [AGENTS.md](../../AGENTS
 
 ## Previous handoff · M02 RESUME and collection design review
 
-**Revision.** The RESUME commit on `refactor/native-goes-zarr` follows the full-disk catalogue milestone `6e5d890fac6fa67f10bf49ba6499d401a7d2a902`. It includes the [audit](../../tests/verify_collection.py), [restart trials](../../tests/verify_resume.py), run records and collection design review. The [run digest](runs/2026-12-30-resume.md#revision-and-inputs) identifies the code tested before commit. The next implementation remains a proposal for discussion.
+**Revision.** The RESUME commit on `refactor/native-goes-zarr` follows the full-disk catalogue milestone `6e5d890fac6fa67f10bf49ba6499d401a7d2a902`. It includes the [audit](../../tests/verify_time_series.py), [restart trials](../../tests/verify_resume.py), run records and collection design review. The [run digest](runs/2026-12-30-resume.md#revision-and-inputs) identifies the code tested before commit. The next implementation remains a proposal for discussion.
 
 Use [build_native_collection](../../README.md#resume-a-native-collection) for a bounded, unpublished local candidate. Consult the [run evidence](runs/2026-12-30-resume.md), [cumulative ledger](runs/2026-12-30-resume.csv) and [acceptance protocol](REAL-DATA.md#whole-timestep-recovery). All six [pinned revisions](goes16-point-checks.csv) retain their original GROUP locations.
 
@@ -72,9 +86,9 @@ The seven offline evidence checksums and [RESUME code and test digest](runs/2026
 
 | Current path | What the next check must distinguish |
 |---|---|
-| [`build_native_collection`](../../goesdatabuilder/store/datasets/native_collection.py) writes every planned revision. [`full_disk_selection`](../../goesdatabuilder/data/goes/multicloudcatalog.py) reports decisions independently. [The recovery audit](../../tests/verify_collection.py) expects all six. | All six originals are eligible. A writer ignoring selection would also return six. Force an exclusion in a separate controlled trial and check the surviving times and addresses. PREPARED. |
+| [`build_native_collection`](../../goesdatabuilder/zarr_store/build_time_series.py) writes every planned revision. [`full_disk_selection`](../../goesdatabuilder/observation_catalog.py) reports decisions independently. [The recovery audit](../../tests/verify_time_series.py) expects all six. | All six originals are eligible. A writer ignoring selection would also return six. Force an exclusion in a separate controlled trial and check the surviving times and addresses. PREPARED. |
 | The writer preallocates the time axis and persists catalogue rows before a completion record. | Both an interrupted slot and a complete dark recording can appear to have no usable values. Only verified slots may reach readers. RESUME and PUBLISH. |
-| [The catalogue period query](../data/goes/multicloudcatalog.md#times-and-queries) selects by coverage start. The native plan uses observation time. | A query from 18:04 to 18:06 UTC includes G16-20240628-18 by observation time only. Keep these conventions explicit. SERIES. |
+| [The catalogue period query](../observation_catalog.md#times-and-queries) selects by coverage start. The native plan uses observation time. | A query from 18:04 to 18:06 UTC includes G16-20240628-18 by observation time only. Keep these conventions explicit. SERIES. |
 
 ### Earlier PREPARED proposal · superseded
 
@@ -133,7 +147,7 @@ The following 29 December discussion prompt and its positive-count rule are hist
 | Revision | Verified behaviour | Limit |
 |---|---|---|
 | `09c3792` · [M01](runs/2026-12-29-m01.md) | One daylight native Zarr round trip. All 941,432,832 signed codes matched. The Toronto C13 reading at (638, 2545) is 2861 with DQF 0. | BASE-03 reproduced a legacy interruption leaving time and C13 one entry ahead of three other fields. Recovery remains open. |
-| `09c3792` · [CATALOG](runs/2026-12-29-catalog.md) | Six verified originals round-tripped through CSV with 6 observations, 96 band rows and 6 keyed quality rows. | [Current catalogue columns](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) do not establish domain-specific paired counts. |
+| `09c3792` · [CATALOG](runs/2026-12-29-catalog.md) | Six verified originals round-tripped through CSV with 6 observations, 96 band rows and 6 keyed quality rows. | [Current catalogue columns](../observation_catalog.md#what-a-catalogue-row-can-establish) do not establish domain-specific paired counts. |
 | `7d000b0` · [GROUP](runs/2026-12-29-group.md) | [`plan_native`](../../README.md#plan-native-groups) assigned six revisions to two grids and three groups of 1, 1 and 4. Reversal preserved slots. Duplicate bytes shared a slot. Conflicts stopped planning. Both older single-scan stores retained their headers and complete axes. | A plan assigns addresses. It cannot certify completed writes. The older field comparisons covered selected pixels. No multi-source writer or publication has passed. |
 
 **Clean export check · 29 December.** Ran `"$PY" -m unittest discover -v` from a temporary `git archive` export of `7d000b0c1fc6f37e07ff29794bb234351fa1cd35` with the [same six originals and settings](runs/2026-12-29-group.md#commands-and-settings). The import resolved inside the export. All 22 tests passed in 226.175 seconds without skips. The daylight comparison again matched every packed code and stayed within one float32 ULP. The [source-only pair check](REAL-DATA.md#prepared-timestep-checks) is separate from software acceptance.
@@ -159,7 +173,7 @@ Start with the [daylight control](REAL-DATA.md#prepared-timestep-checks). Row 68
 
 ## Previous handoff · M02 CATALOG
 
-**CATALOG passed for the six GOES-16 originals.** The [run record](runs/2026-12-29-catalog.md) contains the observation IDs, source checks, settings, implementation digest, commands, failures and limits. The [cumulative ledger](runs/2026-12-29-catalog.csv) contains ten passing cases and 15 unrun. The nine earlier entries retain their M01 evidence. See the [catalogue guide](../data/goes/multicloudcatalog.md) for a working example.
+**CATALOG passed for the six GOES-16 originals.** The [run record](runs/2026-12-29-catalog.md) contains the observation IDs, source checks, settings, implementation digest, commands, failures and limits. The [cumulative ledger](runs/2026-12-29-catalog.csv) contains ten passing cases and 15 unrun. The nine earlier entries retain their M01 evidence. See the [catalogue guide](../observation_catalog.md) for a working example.
 
 | Topic | Current evidence |
 |---|---|
@@ -222,10 +236,11 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 | M01 · One scan | Use the daylight file. Preserve 16 CMI and 16 DQF fields in native layout. Exercise a point reader independently. | READ, STORE, MEANING, COORDINATES, POINT and LEGACY. Reopen in a new process. A valid reading and a wrong address carrying the same DQF must be distinguished. |
 | M02 · Six scans | Plan compatible groups and slots. Check prepared eligibility and tie publication to committed data and catalogue records. | CATALOG, GROUP, PREPARED, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
 | M03 · Queries | Select time intervals within compatible groups. Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check time, identity, values, centres, inclusion masks and transferred bytes. |
+| M03.5 · Consolidation | Retire duplicate paths and make representation invariants explicit. | Preserve historical reads, source fidelity, recovery, verification and selection. Check optional geometry independently. |
 | M04 · Throughput | Freeze an additional real interval from the same catalogue and use authorised scratch destinations. | RATE and DRIFT. Matched 24-hour pilot and 168-hour measurement, including day and night. The six references cannot stand in for a time series. |
 | Derived work | Characterise quality and geometry early. Require a policy decision before changing published results. Test both input formats once M01 exists. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
 
-**Compatibility and rollback.** Keep existing geographic configuration and reads working. Use a separate native destination. Verify the previous generation remains readable after a failed pilot. Publish only after approval. If a candidate breaks equivalence, leave it unpublished, return readers to the last accepted generation and retain the failing evidence.
+**Compatibility and rollback.** Keep historical geographic stores readable through xarray. Reproduce their old configuration and writer at `e803ccf`. Use a separate native destination. Verify the previous generation remains readable after a failed pilot. Publish to production only after approval. If a candidate breaks equivalence, leave it unpublished, return readers to the last accepted generation and retain the failing evidence.
 
 ## Records and authority
 

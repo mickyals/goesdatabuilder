@@ -71,11 +71,11 @@ PAIR-01 uses row 681, columns 4501 and 4502 in the daylight file. Keep the code 
 ```bash
 "$PY" -B - <<'PY'
 from datetime import datetime, timezone
-from goesdatabuilder import GOESMetadataCatalog, plan_native
+from goesdatabuilder import GOESMetadataCatalog, plan_time_series
 from tests.reference import verified_inventory
 
 sources = {r["case_id"]: p for p, r in verified_inventory().items()}
-plan = plan_native(dict(reversed(sources.items())))
+plan = plan_time_series(dict(reversed(sources.items())))
 catalog = GOESMetadataCatalog().scan_files(sources.values())
 start, end = [datetime(2024, 6, 28, 18, m, tzinfo=timezone.utc) for m in (4, 6)]
 assert catalog.get_files_for_period(start, end) == []
@@ -87,7 +87,7 @@ assert slot["slot"] == 1
 PY
 ```
 
-The [catalogue query](../data/goes/multicloudcatalog.md#times-and-queries) uses coverage start by design. Opening the four compatible original files in plan order with `GOESMultiCloudObservation` and selecting `ds.sel(time=slice("2024-06-28", "2024-06-28"))` returned C13 shape `(3, 5424, 5424)` at approximately 04:05, 18:05 and 19:05 UTC. This checks the time coordinate and shape on NetCDF. Adjacent slots have irregular spacing. These sparse references say nothing about missing hours in the archive.
+The [catalogue query](../observation_catalog.md#times-and-queries) uses coverage start by design. Opening the four compatible original files in plan order with `GOESMultiCloudObservation` and selecting `ds.sel(time=slice("2024-06-28", "2024-06-28"))` returned C13 shape `(3, 5424, 5424)` at approximately 04:05, 18:05 and 19:05 UTC. This checks the time coordinate and shape on NetCDF. Adjacent slots have irregular spacing. These sparse references say nothing about missing hours in the archive.
 
 Repeat both queries on the unmodified prepared view. Expect the same three revisions for the day and only G16-20240628-18 for 18:04–18:06 UTC by observation time. The interval 05:00–17:59 UTC should be empty. Check exact stored times and bounds against each source. Round to microseconds only when comparing with the displayed manifest time. The daylight coordinate retains another 8 ns. These controls leave SERIES and READS open.
 
@@ -190,6 +190,17 @@ Group `band_statistics.csv` by `observation_id`. Of 109,209 IDs, 109,191 have 16
 | `3c31e389-8609-4cab-812a-97ddd1dd24d1` | 28 June 2024 18 | 16 of 16 |
 
 The suspected all-fill 2019 scan and the partially reported 2021 scan need their own verified originals to decide pixel support. Missing means alone cannot do so. The 2017 day 074 hour 09 GOES-16 entry in `validation_errors.csv` records `cannot convert float NaN to integer`. A failed extraction leaves support unknown. It cannot establish an absent observation. For competing hourly candidates, group `file_path` by parent directory. GOES-18 and GOES-19 each have two distinct IDs in 2025 day 205 hour 23. Preserve both until an explicit selection policy applies.
+
+## Architectural consolidation
+
+Use the same six verified originals and the previously published six-scan generation. Keep the original inputs and generation read-only. Follow the [consolidation commands](runs/2026-12-30-consolidation.md#commands) to create separate scratch outputs.
+
+1. Generate a bounded geographic specimen with the historical writer at `e803ccf` from G16-20240628-18. Check the original axes, time, platform, fields, declarations and Toronto values through xarray. Refuse native writes over or inside this store.
+2. Check both directions of the revision-to-slot mapping. Independently change the inventory, order and grid. Test transposed square fields, incorrect code types and out-of-range slots before assignment. Inject failures only in private candidates.
+3. Stop a six-source build after a measurement and before its flag. Restart in reverse order, check the write count and replay, publish to a private root and compare every packed field and decoded view with the originals in a fresh process. Recheck the earlier generation separately.
+4. Use the [Toronto centres](evidence/native-windows.csv) for an explicit bounded interpolation request. Give the target and source equal shapes but different coordinates. Check contributor addresses, reconstructed positions, hull membership and the absence of science reads while locating contributors. Keep flags separate. This check establishes geometry only.
+
+Retain the prior ledger results for cases whose full protocol was not repeated. Report any failed controls and their corrections separately.
 
 ## Reporting
 

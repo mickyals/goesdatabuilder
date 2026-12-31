@@ -13,9 +13,9 @@ import numpy as np
 import xarray as xr
 import zarr.storage._local as local
 
-from goesdatabuilder import open_goes, read_native_point, select_geographic
-from goesdatabuilder.data.goes import native
-from goesdatabuilder.store.datasets.publication import _orbital_view
+from goesdatabuilder import geographic_selection, open_goes, read_native_point, select_geographic
+from goesdatabuilder.abi_netcdf import NATIVE_FIELDS
+from goesdatabuilder.zarr_store.open_time_series import _orbital_view
 from tests.reference import EVIDENCE, records, verified_inventory
 
 POINT = {"latitude": 43.65, "longitude": -79.38}
@@ -91,13 +91,15 @@ class Queries(unittest.TestCase):
             for name, query in (("point", POINT), ("box", BOX)):
                 with (
                     reads() as requests,
-                    patch.object(native, "_projection", wraps=native._projection) as navigations,
+                    patch.object(
+                        geographic_selection, "_projection", wraps=geographic_selection._projection
+                    ) as navigations,
                 ):
                     subset = select_geographic(view, **query)
                     self.assertEqual(navigations.call_count, 1)
                     self.assertIsNotNone(subset.CMI_C13.chunks)
                     selected = subset[PAIR].load()
-                actual = [p for p, _, _ in requests if p.parts[-5] in native.NATIVE_FIELDS]
+                actual = [p for p, _, _ in requests if p.parts[-5] in NATIVE_FIELDS]
                 self.assertCountEqual(actual, expected)
                 for path, interval, n in requests:
                     self.assertIsNone(interval)
@@ -230,6 +232,23 @@ class Queries(unittest.TestCase):
             )
             self.assertTrue(np.isfinite(actual.CMI_C13.values.item()))
 
+    def test_explicit_target(self):
+        from goesdatabuilder.interpolation import delaunay_weights
+
+        window = select_geographic(self.day[PAIR], **BOX)
+        with reads() as requested:
+            target = delaunay_weights(window, latitude=[43.65], longitude=[-79.38])
+            contributors = window.sel(row=target.source_row, column=target.source_column)
+        self.assertEqual(requested, [])
+        for axis, expected in POINT.items():
+            result = (contributors[axis] * target.weight).sum("vertex")
+            self.assertAlmostEqual(result.item(), expected, places=10)
+        estimate = (contributors.CMI_C13 * target.weight).sum("vertex", skipna=False).compute()
+        self.assertEqual(estimate.shape, (3, 1, 1))
+        np.testing.assert_equal(estimate.time.values, self.day.time.values)
+        self.assertEqual(contributors.DQF_C13.sizes["vertex"], 3)
+        self.assertTrue(np.all(contributors.DQF_C13.compute().values == 0))
+
     def test_group_order_and_definitions(self):
         with ExitStack() as stack:
             groups = {}
@@ -246,7 +265,7 @@ class Queries(unittest.TestCase):
             self.assertNotIn("group_id", self.east.attrs)
             for key, path_ref in zip(self.east.group_id.values, self.by_slot["GOES-East"], strict=True):
                 with netCDF4.Dataset(path_ref[0]) as source:
-                    for name in native.NATIVE_FIELDS:
+                    for name in NATIVE_FIELDS:
                         if name.startswith("DQF"):
                             np.testing.assert_equal(
                                 groups[key][name].attrs["flag_values"], source[name].flag_values.tolist()
@@ -283,6 +302,11 @@ class Queries(unittest.TestCase):
             self.assertEqual(gap.sizes["time"], 0)
             with self.assertRaises(LookupError):
                 _orbital_view({key: trial}, "GOES-West")
+            # A known platform and switch time cannot establish a missing orbital slot.
+            del headers[0]["global"]["orbital_slot"]
+            trial["source_attributes"] = ("time", [json.dumps(h) for h in headers])
+            with self.assertRaisesRegex(ValueError, "orbital slot"):
+                _orbital_view({key: trial}, "GOES-East")
 
     def test_invalid_selections(self):
         for lat, lon in [((44, 43), (-80, -76)), (43, (-80, -76)), (91, 0), ((43, 50), (-181, 0))]:
@@ -303,7 +327,7 @@ class Queries(unittest.TestCase):
     def test_one_time_one_pair(self):
         with reads() as requests:
             sample = select_geographic(self.day.isel(time=1)[PAIR], **POINT).load()
-        science = [p for p, _, _ in requests if p.parts[-5] in native.NATIVE_FIELDS]
+        science = [p for p, _, _ in requests if p.parts[-5] in NATIVE_FIELDS]
         self.assertCountEqual([p.parts[-5] for p in science], PAIR)
         self.assertEqual({p.parts[-3:] for p in science}, {("1", "1", "5")})
         self.assertEqual(round(sample.CMI_C13.item(), 3), 265.438)

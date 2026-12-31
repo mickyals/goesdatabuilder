@@ -182,7 +182,7 @@ The terminator is the zero contour. Its orientation and the illuminated side cha
 | Completion | Bind all 32 fields, observation time and bounds, grid, revision and required catalogue rows to one slot. Verify complete writes independently of the pixel values. | An interrupted or inconsistent slot stays incomplete. Repair it against the same plan. Never reclassify a failed write as scientific exclusion. |
 | Publication | Independently reopen the candidate, reconcile every selected revision and timestep with the catalogue and check all pairs on the output domain. | Any missing, extra, duplicated, shifted or unverified binding blocks publication. Keep the last accepted generation readable. |
 
-A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The [catalogue guide](../data/goes/multicloudcatalog.md#what-a-catalogue-row-can-establish) describes the evidence columns. The [local recovery protocol](#what-must-survive-a-restart) protects native slots. Prepared output and publication still require separate checks.
+A jointly observed cell proves some support. It cannot prove that every block was written. Conversely, a faithfully stored all-fill band can satisfy native preservation while failing prepared selection. The [real-data protocol](REAL-DATA.md#prepared-timestep-checks) distinguishes these cases. The [catalogue guide](../observation_catalog.md#what-a-catalogue-row-can-establish) describes the evidence columns. The [local recovery protocol](#what-must-survive-a-restart) protects native slots. Prepared output and publication still require separate checks.
 
 ## 7. Plan identity before writing
 
@@ -215,41 +215,52 @@ Compare declared content and source bindings, allowing differences in run logs. 
 
 ## 8. Keep the public interface small
 
-**Use xarray as the research interface.** Keep source discovery, storage and scientific policy independently testable. The responsibilities below describe a proposed interface. A function, an accessor or an existing xarray operation can meet a request. Choose the smallest one that protects the observation.
+Use xarray for research. Each operation receives explicit inputs. The [code map](../migration.md#choose-the-operation) locates the operation and its source file. The [catalogue](../observation_catalog.md) owns tabular evidence. An xarray dataset owns its coordinates, data and open-file lifetime.
 
-| Caller intent | Proposed contract | Existing home to consider |
+### Representation invariants
+
+A representation invariant describes which stored or in-memory states are valid. Require the relevant invariant at the boundary where a representation is created or consumed. Use explicit errors on invalid persistent state, including under optimized Python.
+
+| Representation | Required relationship | Distinguishing control |
 |---|---|---|
-| Inspect a source | Return scan identity, geometry, field definitions and unresolved validation checks. | GOESMetadataCatalog and GOESMultiCloudObservation |
-| Build through time | Assign each revision a compatible group and slot. Verify prepared membership and completion before publication. | [Native planner and collection writer](../../goesdatabuilder/store/datasets/native_collection.py), shared [field writes](../../goesdatabuilder/store/datasets/native.py) and catalogue decisions |
-| Open an interval | Resolve the published revisions and expose compatible arrays by observation time. Retain links to the catalogue. | The verified inventory and ordinary xarray time selection within each group |
-| Select geographically | Resolve native addresses, actual centres and region membership. Preserve quality, source and time. | [Native point lookup](../../goesdatabuilder/data/goes/native.py) and xarray indexing |
-| Interpolate on request | Declare the target, coordinate system, contributors, missing-value rule and categorical flag policy. | Evaluate existing library operations alongside [the geographic implementation](../../goesdatabuilder/regrid/geostationary.py) |
-| Compute a derived quantity | Name required bands, units, co-registration and the output definition. | Inspect the existing [recipe helpers](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/utils/goes_composites.py#L2118-L2228) before adding a registry. |
+| Packed scan | Every CMI references its own DQF. Each signed field has the original dtype, dimensions in file order, packing, fill and resolvable coordinate references. | A transposed square disk or C13 linked to DQF_C15. |
+| Catalogue | A keyed metric refers to an existing (observation ID, dataset name, digest). An unknown digest can support discovery. A prepared decision needs unambiguous evidence for its exact revision and all 16 pairs. | Change a metric key, duplicate a row or remove a measured count. |
+| Plan | The image of the nonempty inventory entries equals the set of source digests. Each nonempty group shares one geometry and field definition per variable. The sequence of (time, digest) keys in each group is increasing. | Reverse a real group and repair the inverse indices. The permutation remains invertible but violates temporal order. |
+| Physical slot | For every source revision s and B(s) = (g,k), groups[g][k] = s. The inverse holds for every physical slot. No write may broadcast, cast, transpose or use a negative slot. | Change a single inverse entry or write slot −1. |
+| Completion | Each receipt binds the source, address, layout, all physical chunks and the revision's three committed catalogue tables. An interrupted write with no receipt is pending. | Remove an all-zero chunk or interrupt after a measurement and before its flag. |
+| Prepared view | Decisions cover exactly the completed inventory. One ordered index per group selects the same revisions in all arrays and coordinates. | Excluding one middle observation changes prepared positions and leaves physical addresses intact. |
+| Published view | A single pointer names one verified index. All lookups, including delayed reads, use its pinned generation. Within an orbital view each time carries its own original identity, bounds, platform and definition reference. | The 2018 and 2024 sources have different DQF vocabularies. The view must never attach the earlier dictionary to the later observation. |
+| Geographic selection | Window labels are source addresses. Centres and the inclusion mask match those labels. Only geography determines membership in the region. | An included missing C15 still carries DQF 3. A masked corner lies outside the requested bounds. |
+| Explicit Delaunay target | Each interior target u has three source addresses and weights summing to one. The weighted source coordinates reproduce u in the selected plane. Outside the hull the addresses and weights are absent. | A target with the source shape can have completely different coordinates. |
+
+For the last row, barycentric interpolation in a local latitude and longitude plane satisfies
+
+```text
+sum_r w(u,r) = 1
+sum_r w(u,r) C_G(r) = u
+```
+
+This determines geometry. It does not select a policy for missing science values or assign a new flag category. See the [bounded example](../analysis.md).
 
 ### A compatibility rule for configuration
 
-An existing valid configuration that omits the product choice should keep the existing geographic behaviour. A new native request must identify its own destination. Reject incompatible explicit target-grid options before any output is created. Check how [defaults](https://github.com/mickyals/goesdatabuilder/blob/a0022737df95203100331c26f4865531cc52710f/goesdatabuilder/configs/default.yaml#L18-L67) are applied so inherited settings do not accidentally initialise a regridder.
+The original pilot kept existing geographic calls while the native product was under development. The [consolidation decision](#architectural-consolidation) supersedes that interface requirement. Old settings must never silently select a different processing method. Preserve access to historical products through their stored definitions. Supply explicit inputs to current operations.
 
 ### What earns a new abstraction?
 
-The first shared operation is source inspection. The first new scientific operation is resolving a point on a given grid. Both can start as functions with explicit inputs. Introduce a type only when two consumers would otherwise disagree about a key, unit, validity rule or lifetime. No JRT dependency, second configuration system or general operator registry is needed for the pilot.
-
-**Configuration may choose execution details** such as chunking, concurrency and backend. Any change to source eligibility, location selection, quality policy, units or weighting belongs in the product definition and its provenance.
+A class must own meaningful state, a resource lifetime or a constraint that would otherwise be difficult to uphold. Keep stateless checks and transformations as functions. The catalogue owns interrelated tables and records failures. The internal scan header holds the small pieces of inspected evidence that must survive closing a NetCDF handle. xarray and Zarr already represent datasets and storage arrays.
 
 ### Parsimony in the current checkout
 
-Apply [E15](../engineering.md#choosing-an-abstraction) to both the original code and the M01/M02 additions. These are review targets at `7d000b0`. The right column gives proposals to test before changing any public API.
-
-| Actual callers and shared responsibility | Smallest change to evaluate |
+| Responsibility | Owner and reason |
 |---|---|
-| [Observation discovery](../../goesdatabuilder/data/goes/multicloud.py) uses `files_from_csv` for paths. [Catalogue inspection](../../goesdatabuilder/data/goes/multicloudcatalog.py) extracts revision metadata and reported scalars. | Keep path discovery cheap. Extend the existing keyed catalogue for paired evidence. Count cells only for a declared domain, preferably during an existing read. A second catalogue class would need a separate responsibility. |
-| `scan_file`, [`build_native`](../../goesdatabuilder/store/datasets/native.py) and [`plan_native`](../../goesdatabuilder/store/datasets/native_collection.py) hash bytes and check for source changes with slightly different file attributes. The two native paths also open, decode, validate and inspect. | Compare the three lifetimes and failure policies. Share the identical checks in a small function if it prevents drift. Preserve optional hashing for discovery, raw packing for native reads, caller-owned handles and revalidation after a time gap. Measure opens and bytes. |
-| [Band definitions](../../goesdatabuilder/data/goes/multicloudconstants.py) supply `ALL_BANDS`. Native `_FIELDS` expands the pairs. Catalogue statistics iterate 1 through 16. The [point reader](../../goesdatabuilder/data/goes/native.py) checks a named ancillary link. | Use one band inventory and one interpretation of a matched pair wherever the contracts agree. Keep raw CF validation and decoded point checks where each protects a different input. Test a missing or cross-linked DQF. |
-| [`process_single_observation`](../../goesdatabuilder/pipelines/goesmulticloudpipeline.py) appends time and fields directly. [`GOESZarrStore.append_observation`](../../goesdatabuilder/store/datasets/goesmulticloudzarr.py) separately allows optional DQF. [`ZarrStoreBuilder.write_array`](../../goesdatabuilder/store/zarrstore.py) already supports selected writes. | Trace callers of both append paths before consolidating. Reuse selected writes and the existing planned inverse for native slots. Keep one owner for completion. Preserve geographic compatibility and test BASE-03, LEGACY, RESUME and PUBLISH before retiring any route. |
+| Discovery and inspection | [Observation catalogue](../../goesdatabuilder/observation_catalog.py) and [ABI NetCDF checks](../../goesdatabuilder/abi_netcdf.py). Path discovery is cheap. A packed source can be inspected while the caller owns its handle. |
+| Preservation | [Write a scan](../../goesdatabuilder/zarr_store/write_scan.py) supplies the same array schema and selected writes for single-source checks and [time series builds](../../goesdatabuilder/zarr_store/build_time_series.py). The single-scan path preserves its direct, one-open audit contract. |
+| Independent verification | [Publication](../../goesdatabuilder/zarr_store/publish_generation.py) reads signed codes independently via netCDF4. The extra source comparison protects against a self-consistent writer error. It is distinct from rechecking an already published generation on open. |
+| Reading | [Open a time series](../../goesdatabuilder/zarr_store/open_time_series.py) shares prepared group selection with the orbital view. [Geographic selection](../../goesdatabuilder/geographic_selection.py) resolves one native address for both the single-scan record and xarray series. |
+| Optional analysis | [Interpolation](../../goesdatabuilder/interpolation.py), [plotting](../../goesdatabuilder/plotting.py) and [recipes](../../goesdatabuilder/composites.py) are independent consumers. None is needed to open an orbital dataset. |
 
-The [30 December run](runs/2026-12-30-full-disk.md) shares source inspection, revision checks, native grid identity and the band inventory. The [recovery writer](runs/2026-12-30-resume.md) shares field creation and writes with the one-scan path. Reconsider both writers' public surfaces, the observation wrapper, geographic append paths and weight cache as their callers are tested. Keep historical reads working during the pilot. Removal of public APIs requires researcher approval.
-
-Keep the independent NetCDF comparison in the tests. Sharing the production selector or eligibility calculation with its reference would hide the exact class of error the comparison must detect.
+Keep the independent NetCDF comparisons in the tests. Do not share the production selector or eligibility calculation with its reference.
 
 ## 9. Apply the framework beyond storage
 
@@ -348,11 +359,11 @@ Let `S_g` be the ordered revisions of group `g` and `E(s)` the [full-disk decisi
 
 For example, removing the 18 UTC revision from the prepared view of the four compatible scans leaves physical positions `[0, 2, 3]`. The 19 UTC observation occupies prepared position 1 and physical slot 2. Its original source digest resolves both addresses. Explicit inventory gaps have no slot. Repeated labels for identical bytes share one slot and one decision.
 
-The [collection builder](../../goesdatabuilder/store/datasets/native_collection.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../../README.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
+The [collection builder](../../goesdatabuilder/zarr_store/build_time_series.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../../README.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
 
 ### Local publication
 
-**30 December 2026 · Researcher decision.** Preserve each verified generation in its own directory. The [local publisher](../../goesdatabuilder/store/datasets/publication.py) switches one file, `CURRENT.json`, for the entire inventory. Readers resolve it once. A stable physical path matters because xarray can read a time coordinate long before it reads the corresponding imagery.
+**30 December 2026 · Researcher decision.** Preserve each verified generation in its own directory. The [local publisher](../../goesdatabuilder/zarr_store/publish_generation.py) switches one file, `CURRENT.json`, for the entire inventory. Readers resolve it once. A stable physical path matters because xarray can read a time coordinate long before it reads the corresponding imagery.
 
 For a generation `G`, record its name, the record format and the SHA-256 of its exact `prepared.json`. The prepared index already binds its decisions, rule, manifest and slot receipts. Each receipt binds the catalogue and encoded chunks. Preserve these relationships through the switch.
 
@@ -384,6 +395,14 @@ This is the researcher's precedence rule for the [NOAA transition](https://ospo.
 **BOX and DOMAIN.** Let `C_G(i,j) = (latitude, longitude)` be the inverse projection of a native centre and `B` the requested closed geographic rectangle. Keep the minimal native rectangle containing all centres for which `M(i,j) = [C_G(i,j) in B]`. Row and column labels retain the original indices. The mask, latitude and longitude use those two dimensions and are independent of time. For a crossing of the antimeridian, use longitudes on either side of the wrap. A box without centres has two empty spatial axes. Mask outside measurements and flags in the returned view only. Inside the region, keep each quantity's own missingness and flag. A point lookup reports geometry failures separately. No alternate pixel is substituted.
 
 **READS.** Keep verification of the published generation separate from reading a subset. Count encoded objects and ranges at the store boundary, decoded result bytes and the full integrity pass. Spatial selection never builds interpolation weights. A regular geographic target, contributor choices and derived flag policy remain separate decisions.
+
+### Architectural consolidation
+
+**30 December 2026 · Researcher decision.** Preserve useful scientific processing, historical read access and traceability. Existing classes and calling conventions may be removed. Judge both old and new code against the address model, the [representation invariants](#representation-invariants) and actual callers.
+
+The [migration guide](../migration.md) records the removed interfaces. The operational choices are a plain xarray research interface, direct Zarr slot writes, explicit paths and an independent publication check. One historical store was generated from the verified daylight scan before removing its writer. The [comparison](runs/2026-12-30-consolidation.md) covers the historical target cell and the distinct native cell. Missing orbital metadata is reported at inspection and the orbital reader refuses ambiguous routing. That diagnostic leaves the full-disk support rule unchanged.
+
+Configuration no longer supplies band declarations, orbital routing or append policy. The source controls measurement meaning. Optional recipes provide interpretation. Plotting uses the selected flag definition. The old categorical classifier is retired. Future derived output still needs an approved policy and the assigned acceptance checks. M04 and production cutover remain separate decisions.
 
 ### Evidence and provenance
 

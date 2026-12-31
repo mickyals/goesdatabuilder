@@ -13,7 +13,7 @@ import pandas as pd
 import xarray as xr
 
 from goesdatabuilder import GOESMetadataCatalog as Catalog
-from goesdatabuilder import GOESMultiCloudObservation as Observation
+from goesdatabuilder import discover_goes_files, inspect_decoded_scan, open_abi_netcdf
 from tests.reference import verified_inventory
 
 KEY = ["observation_id", "dataset_name", "source_sha256"]
@@ -36,7 +36,7 @@ class CatalogRoundTrip(unittest.TestCase):
         catalog.to_csv(self.root)
         self.assertFalse((self.root / "validation_errors.csv").exists())
         self.assertTrue(Catalog.csv_exists(self.root))
-        self.assertEqual(Observation.get_nc_files(self.root), self.paths)
+        self.assertEqual(discover_goes_files(self.root), self.paths)
         self.assertEqual(Catalog.files_from_csv(str(self.root)), list(map(str, self.paths)))
         self.assertEqual(Catalog.from_csv(str(self.root)).get_files_for_period(), list(map(str, self.paths)))
         (self.root / "validation_errors.csv").touch()
@@ -44,7 +44,7 @@ class CatalogRoundTrip(unittest.TestCase):
         self.assertTrue(Catalog.csv_exists(self.root, all_files=True))
         (self.root / "band_statistics.csv").unlink()
         self.assertFalse(Catalog.csv_exists(self.root, all_files=True))
-        self.assertEqual(Observation.get_nc_files(self.root), self.paths)
+        self.assertEqual(discover_goes_files(self.root), self.paths)
 
     def test_corrupt_reference(self):
         # Change one CF link in a private copy without touching the input.
@@ -64,11 +64,11 @@ class CatalogRoundTrip(unittest.TestCase):
         loaded = Catalog.from_csv(self.root)
         self.assertEqual(loaded.validation_errors.file_path.tolist(), [str(bad)])
         self.assertIn("missing_quality", loaded.validation_errors.error_message.iloc[0])
-        self.assertEqual(Observation.get_nc_files(self.root), self.paths[1:])
+        self.assertEqual(discover_goes_files(self.root), self.paths[1:])
         with xr.open_dataset(self.paths[0]) as ds:
             ds.CMI_C13.attrs["ancillary_variables"] = "DQF_C15"
             with self.assertRaisesRegex(ValueError, "DQF_C13"):
-                catalog.inspect_dataset(ds)
+                inspect_decoded_scan(ds)
         Catalog().scan_files(self.paths[:1]).to_csv(self.root)
         self.assertTrue(Catalog.from_csv(self.root).validation_errors.empty)
 
@@ -76,6 +76,9 @@ class CatalogRoundTrip(unittest.TestCase):
         catalog = Catalog().scan_files(reversed(self.paths), hash_sources=True)
         self.assertEqual(catalog.summary()["valid_files"], 6)
         self.assertEqual(len(catalog.band_statistics), 96)
+        copy = catalog.observations
+        copy.loc[:, "observation_id"] = "different"
+        self.assertNotIn("different", catalog.observations.observation_id.tolist())
         self.assertEqual(len(catalog.data_quality), 6)
         catalog.to_csv(self.root)
         loaded = Catalog.from_csv(self.root)
@@ -85,8 +88,8 @@ class CatalogRoundTrip(unittest.TestCase):
             after = getattr(loaded, table).set_index(keys).sort_index()
             self.assertTrue(before.index.is_unique and after.index.is_unique)
             pd.testing.assert_frame_equal(before, after, check_exact=True)
-        self.assertEqual(Observation.get_nc_files(self.root), self.paths)
-        self.assertEqual(Observation.get_nc_files(self.root, sort=False), self.paths[::-1])
+        self.assertEqual(discover_goes_files(self.root), self.paths)
+        self.assertEqual(discover_goes_files(self.root, sort=False), self.paths[::-1])
         self.assertEqual(
             loaded.get_files_for_period(datetime(2024, 6, 28, 18), datetime(2024, 6, 28, 19)), [str(self.paths[3])]
         )
@@ -95,9 +98,9 @@ class CatalogRoundTrip(unittest.TestCase):
         stats = loaded.band_statistics.set_index([*KEY, "band"]).sort_index()
         for source, row in self.inventory.items():
             key = (row["observation_id"], source.name, row["file_sha256"])
-            with self.subTest(case=row["case_id"]), Observation.open_source(source) as raw:
+            with self.subTest(case=row["case_id"]), open_abi_netcdf(source) as raw:
                 decoded = xr.decode_cf(raw)
-                inspected = catalog.inspect_dataset(decoded, source_sha256=row["file_sha256"])
+                inspected = inspect_decoded_scan(decoded, source_sha256=row["file_sha256"])
                 scanned = catalog.scan_file(source, hash_source=True)
                 for field in ("file_path", "file_size_mb"):
                     scanned["global_attrs"].pop(field)

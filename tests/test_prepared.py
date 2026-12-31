@@ -15,12 +15,12 @@ from xarray.backends.netCDF4_ import NetCDF4ArrayWrapper
 
 from goesdatabuilder import (
     GOESMetadataCatalog,
-    build_native_collection,
-    open_prepared_collection,
-    open_published_collection,
-    publish_collection,
+    build_time_series,
+    open_prepared_groups,
+    open_published_groups,
+    publish_generation,
 )
-from goesdatabuilder.store.datasets import native_collection as native
+from goesdatabuilder.zarr_store import build_time_series as series_writer
 from tests.reference import DAYLIGHT, verified_source
 from tests.verify_prepared import expected_membership, reference_counts
 
@@ -51,16 +51,16 @@ class Prepared(unittest.TestCase):
         cls.root = cls.publication / "generations" / "candidate"
         alias = source.parent / ".." / source.parent.name / source.name
         cls.inventory = {DAYLIGHT: source, "alias": alias, "gap": None}
-        build_native_collection(cls.inventory, cls.root)
+        build_time_series(cls.inventory, cls.root)
         cls.index = cls.root / "prepared.json"
         assert not cls.index.exists()
         with unittest.TestCase().assertRaisesRegex(ValueError, "No prepared membership"):
-            with open_prepared_collection(cls.root):
+            with open_prepared_groups(cls.root):
                 raise AssertionError("unprepared collection opened")
         cls.plan = json.loads((cls.root / "manifest.json").read_text())["plan"]
         cls.group = cls.plan["slots"][cls.digest]["group"]
-        with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
-            build_native_collection(dict(reversed(cls.inventory.items())), cls.root, prepare=True, expected=cls.plan)
+        with patch.object(series_writer, "_write_slot", side_effect=AssertionError("rewrote native data")):
+            build_time_series(dict(reversed(cls.inventory.items())), cls.root, prepare=True, expected=cls.plan)
 
     def test_view_and_aliases(self):
         self.assertEqual(self.plan["inventory"], {DAYLIGHT: self.digest, "alias": self.digest, "gap": None})
@@ -68,8 +68,8 @@ class Prepared(unittest.TestCase):
         self.assertEqual(
             json.loads(self.index.read_text())["decisions"], {self.digest: {"status": "eligible", "reason": ""}}
         )
-        with patch.object(native, "open_source", side_effect=AssertionError("reopened original")):
-            with open_prepared_collection(self.root, chunks={}) as groups:
+        with patch.object(series_writer, "open_abi_netcdf", side_effect=AssertionError("reopened original")):
+            with open_prepared_groups(self.root, chunks={}) as groups:
                 ds = groups[self.group]
                 self.assertIsNotNone(ds.CMI_C13.chunks)
                 self.assertEqual(ds.source_sha256.values.tolist(), [self.digest])
@@ -90,13 +90,13 @@ class Prepared(unittest.TestCase):
             patch.object(NetCDF4ArrayWrapper, "_getitem", record),
             patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as hashed,
         ):
-            native._plan({"a": self.source, "b": self.source}, None, headers)
+            series_writer._plan({"a": self.source, "b": self.source}, None, headers)
         self.assertEqual(hashed.call_count, 1)
-        self.assertFalse(set(reads).intersection(native.NATIVE_FIELDS))
+        self.assertFalse(set(reads).intersection(series_writer.NATIVE_FIELDS))
         self.assertEqual(set(reads.values()), {1})
         self.assertEqual(len(headers), 1)
         for sources in (self.inventory, dict(reversed(self.inventory.items()))):
-            native._plan(sources, self.plan, headers)
+            series_writer._plan(sources, self.plan, headers)
             self.assertEqual(headers[self.digest].path, self.source)
 
     def test_decisions_and_receipts(self):
@@ -104,25 +104,25 @@ class Prepared(unittest.TestCase):
         with restored(receipt):
             receipt.unlink()
             with self.assertRaisesRegex(ValueError, "Incomplete native"):
-                with open_prepared_collection(self.root):
+                with open_prepared_groups(self.root):
                     self.fail("opened an incomplete slot")
         with restored(self.index):
             edited = json.loads(self.index.read_text())
             edited["decisions"][self.digest] = {"status": "excluded", "reason": "No joint support for C07"}
             self.index.write_text(json.dumps(edited))
             with self.assertRaisesRegex(ValueError, "membership or its evidence"):
-                with open_prepared_collection(self.root):
+                with open_prepared_groups(self.root):
                     self.fail("accepted an altered decision")
-            with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
+            with patch.object(series_writer, "_write_slot", side_effect=AssertionError("rewrote native data")):
                 with self.assertRaisesRegex(ValueError, "membership or its evidence"):
-                    build_native_collection(self.inventory, self.root, prepare=True)
+                    build_time_series(self.inventory, self.root, prepare=True)
         with restored(self.index):
             self.index.rename(self.root / "prepared.partial")
             with self.assertRaisesRegex(ValueError, "No prepared membership"):
-                with open_prepared_collection(self.root):
+                with open_prepared_groups(self.root):
                     self.fail("opened a partial index")
-            with patch.object(native, "_write_slot", side_effect=AssertionError("rewrote native data")):
-                build_native_collection(self.inventory, self.root, prepare=True)
+            with patch.object(series_writer, "_write_slot", side_effect=AssertionError("rewrote native data")):
+                build_time_series(self.inventory, self.root, prepare=True)
             self.assertFalse((self.root / "prepared.partial").exists())
 
     def test_catalogue_faults(self):
@@ -130,34 +130,34 @@ class Prepared(unittest.TestCase):
         path = directory / "band_statistics.csv"
         originals = {self.source: self.row}
         expected = expected_membership(originals, reference_counts(originals, "original"))
-        manifest, receipts, _ = native._preflight(self.root, self.plan)
+        manifest, receipts, _ = series_writer._preflight(self.root, self.plan)
         with restored(path):
             bands = GOESMetadataCatalog.from_csv(directory).band_statistics
             bands.loc[bands.band == 7, "joint_observed_count"] = pd.NA
             bands.to_csv(path, index=False)
             with self.assertRaisesRegex(ValueError, "Unresolved.*C07"):
-                native._membership(self.root, manifest, receipts)
+                series_writer._membership(self.root, manifest, receipts)
             # A plausible false exclusion passes the mathematical marginal
             # bounds. The independent original counts expose it.
             bands.loc[bands.band == 7, ["joint_observed_count", "cmi_missing_count"]] = [0, 5424**2]
             bands.to_csv(path, index=False)
-            false = native._membership(self.root, manifest, receipts)["decisions"]
+            false = series_writer._membership(self.root, manifest, receipts)["decisions"]
             self.assertEqual(false[self.digest], {"status": "excluded", "reason": "No joint support for C07"})
             self.assertNotEqual(false, expected)
             with self.assertRaisesRegex(ValueError, "completion evidence"):
-                with open_prepared_collection(self.root):
+                with open_prepared_groups(self.root):
                     self.fail("opened a changed catalogue")
             # Even an internally consistent false exclusion must not be
             # advertised. Recompute the commitments in this private fixture.
             marker = self.root / "complete" / f"{self.digest}.json"
             with restored(marker), restored(self.index):
-                receipts[self.digest]["catalog"] = native._seal_tree(directory)
-                native._write_json(marker, receipts[self.digest])
-                native._write_json(self.index, native._membership(self.root, manifest, receipts))
-                with open_prepared_collection(self.root) as groups:
+                receipts[self.digest]["catalog"] = series_writer._seal_tree(directory)
+                series_writer._write_json(marker, receipts[self.digest])
+                series_writer._write_json(self.index, series_writer._membership(self.root, manifest, receipts))
+                with open_prepared_groups(self.root) as groups:
                     self.assertEqual(groups[self.group].sizes["time"], 0)
                 with self.assertRaisesRegex(ValueError, "catalogue differs"):
-                    publish_collection(self.publication, "candidate", sources=self.inventory)
+                    publish_generation(self.publication, "candidate", sources=self.inventory)
                 self.assertFalse((self.root / "verified.json").exists())
                 self.assertFalse((self.publication / "CURRENT.json").exists())
 
@@ -174,13 +174,13 @@ class Prepared(unittest.TestCase):
             changed = GOESMetadataCatalog.from_csv(directory)
             self.assertEqual(changed.full_disk_selection(self.plan).iloc[0].status, "eligible")
             with self.assertRaisesRegex(ValueError, "band_statistics.joint_observed_count"):
-                native._check_catalog(directory, reference)
+                series_writer._check_catalog(directory, reference)
 
     def test_publication_boundary(self):
         pointer = self.publication / "CURRENT.json"
         self.addCleanup(pointer.unlink, missing_ok=True)
         with self.assertRaisesRegex(ValueError, "No published"):
-            with open_published_collection(self.publication):
+            with open_published_groups(self.publication):
                 self.fail("discovered an unpublished generation")
         for name in ("..", "candidate/..", "/tmp", "linked"):
             if name == "linked":
@@ -188,11 +188,11 @@ class Prepared(unittest.TestCase):
                 link.symlink_to(self.root)
                 self.addCleanup(link.unlink)
             with self.assertRaises(ValueError):
-                publish_collection(self.publication, name, sources=self.inventory)
-        with native._coordinator(self.publication):
+                publish_generation(self.publication, name, sources=self.inventory)
+        with series_writer._coordinator(self.publication):
             with self.assertRaises(BlockingIOError):
-                publish_collection(self.publication, "candidate", sources=self.inventory)
+                publish_generation(self.publication, "candidate", sources=self.inventory)
         pointer.write_text(json.dumps({"generation": "candidate"}))
         with self.assertRaisesRegex(ValueError, "verification record"):
-            with open_published_collection(self.publication):
+            with open_published_groups(self.publication):
                 self.fail("opened an unverified generation")
