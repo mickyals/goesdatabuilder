@@ -29,7 +29,7 @@ from goesdatabuilder import (
     publish_generation,
 )
 from goesdatabuilder.zarr_store import build_time_series as series_writer
-from goesdatabuilder.zarr_store.open_time_series import _decode_group
+from goesdatabuilder.zarr_store.open_time_series import _group_view
 from tests.reference import DAYLIGHT, verified_source
 from tests.verify_prepared import expected_membership, reference_counts
 
@@ -45,7 +45,7 @@ def restored(path):
 
 
 @unittest.skipUnless(
-    os.name == "posix" and os.environ.get("M01_SOURCE"), "Requires the pinned daylight source on POSIX"
+    os.name == "posix" and os.environ.get("GOES_TEST_SOURCE"), "Requires the pinned daylight source on POSIX"
 )
 class Prepared(unittest.TestCase):
     @classmethod
@@ -107,17 +107,17 @@ class Prepared(unittest.TestCase):
             self.assertNotEqual(different, self.group)
             self.assertNotEqual(expected, float(self.row["CMI_C13_K"]))
             with patch.dict(types["CMI_C13"], dict.fromkeys(keys, "<f8")):
-                typed = _decode_group(raw)
+                typed = _group_view(raw)
                 self.assertEqual(typed.CMI_C13.dtype, np.float64)
                 self.assertEqual(typed.CMI_C14.dtype, np.float32)
                 self.assertEqual(typed.CMI_C13[0, 638, 2545].item(), expected)
             with patch.dict(types["CMI_C13"], {"scale_factor": "<i2"}):
                 with self.assertRaisesRegex(ValueError, "Packing type"):
-                    _decode_group(raw)
+                    _group_view(raw)
             del raw.attrs["packing_dtypes"]
-            self.assertEqual(_decode_group(raw).CMI_C13.dtype, np.float32)
+            self.assertEqual(_group_view(raw).CMI_C13.dtype, np.float32)
             raw.attrs["group_id"] = different
-            fallback = _decode_group(raw)
+            fallback = _group_view(raw)
             self.assertEqual(fallback.CMI_C13.dtype, np.float64)
             self.assertEqual(fallback.CMI_C13[0, 638, 2545].item(), expected)
 

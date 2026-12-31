@@ -34,7 +34,11 @@ def _directory_sources(directory: Path) -> dict[str, Path]:
 
 @dataclass(frozen=True)
 class Recipe:
-    """Keep source discovery separate so a reader need not have the originals."""
+    """Describe one local generation and the backend used for retrieval.
+
+    Paths are resolved relative to the recipe. Each read band must be built.
+    Loading settings does not enumerate the originals or open a store.
+    """
 
     root: Path
     generation: str
@@ -45,7 +49,11 @@ class Recipe:
     backend: str
 
     def inventory(self) -> Inventory:
-        """Resolve a directory only for construction or verification."""
+        """Resolve each input label to a local path or None for an explicit gap.
+
+        For a directory, use each nested .nc file's relative path as its label.
+        Repeat discovery at publication so a changed inventory can be detected.
+        """
         return _directory_sources(self.sources) if isinstance(self.sources, Path) else self.sources
 
     def _store(self, stores: dict | None) -> Publication:
@@ -56,13 +64,24 @@ class Recipe:
         return stores[self.backend]
 
     def copy(self, *, stores: dict) -> StorePath:
-        """Transfer the named publication to a fresh, caller-owned Store prefix."""
+        """Copy the current local generation to the named store and return its StorePath.
+
+        Pass a mapping from backend names to configured Zarr stores or prefixes.
+        Reserve an empty destination for this writer. The local generation name
+        must match the recipe. The caller owns the supplied store.
+        """
         if self.backend == "local":
             raise ValueError("Choose a configured destination backend to copy a generation")
         return copy_generation(self.root, self._store(stores), expected_generation=self.generation)
 
     def open(self, *, orbital_slot: str, time: slice | None = None, stores: dict | None = None) -> xr.Dataset:
-        """Open just the requested pairs on the backend named in YAML."""
+        """Open the named generation as a decoded, lazy orbital time series.
+
+        Use the returned xarray dataset as a context manager. The optional time
+        slice is inclusive and uses UTC observation times. For a named backend,
+        supply a matching entry in stores and keep it open through computation.
+        Only read_bands are exposed. No source directory is required.
+        """
         return open_goes(
             self._store(stores),
             orbital_slot=orbital_slot,
@@ -73,7 +92,27 @@ class Recipe:
 
 
 def load_recipe(path: str | Path) -> Recipe:
-    """Read strict YAML, preserving duplicate-key errors and explicit inventory gaps."""
+    """Read a local YAML build recipe and validate its representation.
+
+    Parameters
+    ----------
+    path : str or Path
+        YAML file defining root, generation and sources. Relative paths
+        start at this file's parent directory. Use literal null for a gap.
+
+    Returns
+    -------
+    Recipe
+        Resolved local paths, sorted build and read bands, backend name
+        and lossless encoding with defaults applied.
+
+    Raises
+    ------
+    ValueError
+        If YAML support is unavailable, keys are duplicated or unknown,
+        band selections disagree or the representation is unsupported.
+        Source availability and publication state are checked at use.
+    """
     try:
         import yaml
     except ModuleNotFoundError as exc:

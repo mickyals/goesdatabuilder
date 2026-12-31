@@ -2117,17 +2117,17 @@ COMPOSITES_DIFFERENCE = {
 
 def list_rgb_composites() -> list:
     """Return a list of all available RGB composite names."""
-    return list(COMPOSITES_RGB.keys())  # Returns list of all RGB composite names
+    return list(COMPOSITES_RGB)
 
 
 def list_differences() -> list:
     """Return a list of all available difference product names."""
-    return list(COMPOSITES_DIFFERENCE.keys())  # Returns list of all difference product names
+    return list(COMPOSITES_DIFFERENCE)
 
 
 def list_bands() -> list:
     """Return a sorted list of all ABI band numbers."""
-    return sorted(BAND_INFO.keys())  # Returns sorted list of ABI band numbers (1-16)
+    return sorted(BAND_INFO)
 
 
 def get_rgb(name: str) -> dict:
@@ -2150,7 +2150,7 @@ def get_rgb(name: str) -> dict:
     if name not in COMPOSITES_RGB:
         available = ", ".join(COMPOSITES_RGB.keys())
         raise KeyError(f"Unknown RGB composite '{name}'. Available: {available}")
-    return COMPOSITES_RGB[name]  # Returns complete RGB composite recipe
+    return COMPOSITES_RGB[name]
 
 
 def get_difference(name: str) -> dict:
@@ -2173,7 +2173,7 @@ def get_difference(name: str) -> dict:
     if name not in COMPOSITES_DIFFERENCE:
         available = ", ".join(COMPOSITES_DIFFERENCE.keys())
         raise KeyError(f"Unknown difference product '{name}'. Available: {available}")
-    return COMPOSITES_DIFFERENCE[name]  # Returns complete difference product recipe
+    return COMPOSITES_DIFFERENCE[name]
 
 
 def get_band(band: int) -> dict:
@@ -2195,7 +2195,7 @@ def get_band(band: int) -> dict:
     """
     if band not in BAND_INFO:
         raise KeyError(f"Unknown band {band}. Valid bands: 1-16")
-    return BAND_INFO[band]  # Returns complete band metadata
+    return BAND_INFO[band]
 
 
 def bands_for(name: str) -> list:
@@ -2218,14 +2218,14 @@ def bands_for(name: str) -> list:
         If *name* is not found in either dictionary.
     """
     if name in COMPOSITES_RGB:
-        return sorted(COMPOSITES_RGB[name]["bands"])  # Return sorted bands for RGB composite
+        return sorted(COMPOSITES_RGB[name]["bands"])
     if name in COMPOSITES_DIFFERENCE:
-        return sorted(COMPOSITES_DIFFERENCE[name]["bands"])  # Return sorted bands for difference product
-    all_keys = list(COMPOSITES_RGB.keys()) + list(COMPOSITES_DIFFERENCE.keys())
+        return sorted(COMPOSITES_DIFFERENCE[name]["bands"])
+    all_keys = list_rgb_composites() + list_differences()
     raise KeyError(f"Unknown product '{name}'. Available: {', '.join(all_keys)}")
 
 
-def print_recipe(name: str) -> None:
+def print_recipe(name: str | int) -> None:
     """Print a human-readable summary of a product.
 
     Works for RGB composites, difference products, and individual bands
@@ -2251,13 +2251,13 @@ def print_recipe(name: str) -> None:
     elif name in COMPOSITES_DIFFERENCE:
         _print_difference(name)
     else:
-        all_keys = list(COMPOSITES_RGB.keys()) + list(COMPOSITES_DIFFERENCE.keys()) + [str(b) for b in BAND_INFO.keys()]
+        all_keys = list_rgb_composites() + list_differences() + [str(b) for b in BAND_INFO.keys()]
         raise KeyError(f"Unknown product '{name}'. Available: {', '.join(all_keys)}")
 
 
 def _print_band(band: int) -> None:
     """Print a human-readable summary of a single ABI band."""
-    entry = BAND_INFO[band]  # Get band metadata from dictionary
+    entry = BAND_INFO[band]
     print(f"=== Band {band}: {entry['name']} ({entry['wavelength_um']} um) ===")
     print(f"Type: {entry['type']}")
     print(f"Resolution: {entry['resolution_km']} km")
@@ -2282,7 +2282,7 @@ def _print_band(band: int) -> None:
 
 def _print_rgb(name: str) -> None:
     """Print a human-readable summary of an RGB composite."""
-    entry = COMPOSITES_RGB[name]  # Get RGB composite recipe from dictionary
+    entry = COMPOSITES_RGB[name]
     print(f"=== {entry['name']} RGB ===")
     print(f"Bands: {', '.join(f'C{b:02d}' for b in entry['bands'])}")
     print(f"Time of day: {entry.get('time_of_day', 'unknown')}")

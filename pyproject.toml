@@ -63,7 +63,6 @@ Homepage = "https://github.com/mickyals/goesdatabuilder"
 Documentation = "https://github.com/mickyals/goesdatabuilder/tree/main/goesdatabuilder-docs"
 Repository = "https://github.com/mickyals/goesdatabuilder.git"
 "Bug Tracker" = "https://github.com/mickyals/goesdatabuilder/issues"
-Changelog = "https://github.com/mickyals/goesdatabuilder/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["goesdatabuilder*"]

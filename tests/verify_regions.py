@@ -71,7 +71,10 @@ if __name__ == "__main__":
     atlantic = {"latitude": (south, north), "longitude": (west, east)}
     hour = slice("2024-06-28T18", "2024-06-28T18")
     start = perf_counter()
-    with reads() as opened, open_goes(os.environ["M041_ROOT"], orbital_slot="GOES-East", bands=[13], time=hour) as ds:
+    with (
+        reads() as opened,
+        open_goes(os.environ["GOES_TEST_ROOT"], orbital_slot="GOES-East", bands=[13], time=hour) as ds,
+    ):
         print("Open seconds", perf_counter() - start)
         assert ds.source_sha256.values.item() == ref["file_sha256"] and not imagery(opened)
         print(

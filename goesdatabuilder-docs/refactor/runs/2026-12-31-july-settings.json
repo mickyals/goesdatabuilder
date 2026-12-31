@@ -1,0 +1,235 @@
+{
+  "baseline": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 0,
+        "checksum": false
+      }
+    ]
+  },
+  "zstd-1": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 1
+      }
+    ]
+  },
+  "blosc-bitshuffle": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "blosc",
+        "cname": "zstd",
+        "clevel": 3,
+        "shuffle": "bitshuffle"
+      }
+    ]
+  },
+  "blosc-shuffle": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "blosc",
+        "cname": "zstd",
+        "clevel": 3,
+        "shuffle": "shuffle"
+      }
+    ]
+  },
+  "blosc-lz4": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "blosc",
+        "cname": "lz4",
+        "clevel": 3,
+        "shuffle": "bitshuffle"
+      }
+    ]
+  },
+  "blosc-level5": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "blosc",
+        "cname": "zstd",
+        "clevel": 5,
+        "shuffle": "bitshuffle"
+      }
+    ]
+  },
+  "big-endian": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "big"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 0,
+        "checksum": false
+      }
+    ]
+  },
+  "transpose": {
+    "chunks": [
+      1,
+      452,
+      452
+    ],
+    "shards": null,
+    "filters": [
+      {
+        "name": "transpose",
+        "order": [
+          0,
+          2,
+          1
+        ]
+      }
+    ],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 0,
+        "checksum": false
+      }
+    ]
+  },
+  "chunks-226": {
+    "chunks": [
+      1,
+      226,
+      226
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 0,
+        "checksum": false
+      }
+    ]
+  },
+  "chunks-904": {
+    "chunks": [
+      1,
+      904,
+      904
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "zstd",
+        "level": 0,
+        "checksum": false
+      }
+    ]
+  },
+  "blosc-904": {
+    "chunks": [
+      1,
+      904,
+      904
+    ],
+    "shards": null,
+    "filters": [],
+    "serializer": {
+      "name": "bytes",
+      "endian": "little"
+    },
+    "compressors": [
+      {
+        "name": "blosc",
+        "cname": "zstd",
+        "clevel": 3,
+        "shuffle": "bitshuffle"
+      }
+    ]
+  }
+}

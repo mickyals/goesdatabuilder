@@ -48,7 +48,7 @@ class PendingChunkKeys(unittest.TestCase):
             self.assertEqual((saved / fragment.relative_to(dest)).read_bytes(), b"unfinished")
 
 
-@unittest.skipUnless(os.environ.get("M02_CACHE"), "Blocked: provide all six verified originals via M02_CACHE")
+@unittest.skipUnless(os.environ.get("GOES_TEST_DATA"), "Blocked: provide all six verified originals via GOES_TEST_DATA")
 class TimeSeriesPlan(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

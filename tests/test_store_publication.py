@@ -60,11 +60,13 @@ class StoreBoundaries(unittest.TestCase):
             copy_generation("unused", prefix)
 
 
-@unittest.skipUnless(os.getenv("M042_ROOT") and os.getenv("M02_CACHE"), "Requires the six-source transfer trial")
+@unittest.skipUnless(
+    os.getenv("GOES_TEST_ROOT") and os.getenv("GOES_TEST_DATA"), "Requires an indexed six-scan publication"
+)
 class StorePublication(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(os.environ["M042_ROOT"])
+        cls.root = Path(os.environ["GOES_TEST_ROOT"])
         cls.ref = next(row for row in verified_inventory().values() if row["case_id"] == DAYLIGHT)
         cls.dest = cls.root / "generations" / json.loads((cls.root / "CURRENT.json").read_bytes())["generation"]
         cls.store = FsspecStore.from_url(f"memory://goes-{uuid4().hex}")

@@ -1,4 +1,4 @@
-"""Read an independently generated geographic product from the pinned M03 checkout."""
+"""Read an independently generated geographic product from the historical checkout."""
 
 import os
 import unittest
@@ -16,13 +16,14 @@ LON = np.array([-79.39, -79.38, -79.37])
 
 
 @unittest.skipUnless(
-    os.getenv("M01_SOURCE") and os.getenv("M03_LEGACY"), "Requires the pinned geographic baseline and source"
+    os.getenv("GOES_TEST_SOURCE") and os.getenv("GOES_TEST_LEGACY"),
+    "Requires the pinned geographic baseline and source",
 )
 class GeographicBaseline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source, cls.reference = verified_source()
-        cls.dest = Path(os.environ["M03_LEGACY"])
+        cls.dest = Path(os.environ["GOES_TEST_LEGACY"])
         if not (cls.dest / REGION / "zarr.json").is_file():
             raise ValueError("Expected the historical regional store from e803ccf")
 

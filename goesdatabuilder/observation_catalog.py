@@ -3,12 +3,17 @@
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from functools import partial
+from itertools import batched
+from multiprocessing import get_context
 from os import PathLike
 from pathlib import Path
 from typing import Any
 
+import netCDF4
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -58,7 +63,8 @@ def _band_support(cmi: xr.DataArray, dqf: xr.DataArray) -> dict[str, int]:
         x, q = cmi.isel(y=rows).values, dqf.isel(y=rows).values
         missing_x = x == cmi.attrs["_FillValue"]
         missing_q = q == dqf.attrs["_FillValue"]
-        declared = np.isin(q, dqf.attrs["flag_values"])
+        # For the small ABI vocabularies, direct comparisons avoid a table lookup per pixel.
+        declared = np.isin(q, dqf.attrs["flag_values"], kind="sort")
         counts["cmi_missing_count"] += int(np.count_nonzero(missing_x))
         counts["dqf_missing_count"] += int(np.count_nonzero(missing_q))
         counts["dqf_undeclared_count"] += int(np.count_nonzero(~missing_q & ~declared))
@@ -155,10 +161,26 @@ def discover_goes_files(
 ) -> list[Path]:
     """Resolve local sources without reading any science arrays.
 
-    Accept a NetCDF path, an iterable of paths, a newline-delimited file,
-    a directory, or an exported catalogue. An observations.csv in a directory
-    takes precedence. Sorting uses the filename coverage start only. The
-    collection planner independently orders observations by decoded time.
+    Parameters
+    ----------
+    paths : path-like or iterable of paths
+        NetCDF file, newline-delimited list, directory or exported catalogue.
+        An observations.csv in a directory takes precedence over discovery.
+    recursive : bool, optional
+        Descend into subdirectories when discovering .nc files (default True).
+    sort : bool, optional
+        By default, omit nonmatching filenames and sort by filename coverage
+        start. False keeps the input order and includes unmatched names.
+
+    Returns
+    -------
+    list of pathlib.Path
+        Candidate paths. The planner orders observations by decoded time.
+
+    Raises
+    ------
+    ValueError
+        If sorting is requested and no filenames match the ABI pattern.
     """
     if isinstance(paths, (str, PathLike)):
         path = Path(paths)
@@ -181,10 +203,12 @@ def discover_goes_files(
 
 
 def inspect_decoded_scan(ds: xr.Dataset, *, source_sha256: str | None = None) -> dict:
-    """Inspect a decoded, caller-owned source and any independently measured digest.
+    """Inspect a decoded source and return its catalogue record.
 
-    Keep reported issues separate from invalid source identities and broken
-    references. The latter cannot safely bind the measurements to a scan.
+    The caller owns the xarray dataset and may supply an independently
+    measured lowercase SHA-256 digest. Broken references or invalid identities
+    raise ValueError. Reported statistics and quality issues remain separate
+    from measured pixel support. No full-disk measurement is performed.
     """
     validate_references(ds)
     return _extract_record(ds, source_sha256)
@@ -193,10 +217,23 @@ def inspect_decoded_scan(ds: xr.Dataset, *, source_sha256: str | None = None) ->
 def inspect_packed_scan(
     raw: xr.Dataset, *, source_sha256: str, measure_full_disk: bool = False
 ) -> tuple[xr.Dataset, dict]:
-    """Validate one caller-owned packed source, returning a lazy decoded view and catalogue record.
+    """Validate a packed full-disk source without taking ownership of the file.
 
-    Supply the digest of this file. Consume the view before closing the raw dataset.
-    Only a full-disk measurement reads science arrays.
+    Parameters
+    ----------
+    raw : xarray.Dataset
+        Original fields and packing attributes from open_abi_netcdf.
+    source_sha256 : str
+        Independently measured lowercase digest of the source file.
+    measure_full_disk : bool, optional
+        Read all band pairs to measure support and compute daylight geometry.
+        The default inspection reads metadata and coordinates only.
+
+    Returns
+    -------
+    xarray.Dataset, dict
+        Decoded view and catalogue record. Load data from the view before
+        closing raw. Missing measurements and missing flags remain distinct.
     """
     decoded = _decode_source(raw)
     _validate_source(raw, decoded)
@@ -313,6 +350,52 @@ def _extract_band_statistics(ds: xr.Dataset) -> list[dict]:
     return band_stats
 
 
+def _inspect_file(
+    file_path: str | PathLike, *, hash_source: bool, measure_full_disk: bool, engine: str = "netcdf4"
+) -> tuple[dict | None, dict | None]:
+    """Read and close one file in its owning process. Only metadata crosses the process boundary."""
+    file_path = Path(file_path)
+    try:
+        if not abi_netcdf.GOES_FILENAME_PATTERN.fullmatch(file_path.name):
+            raise ValueError("Invalid GOES filename pattern")
+        if not file_path.is_file():
+            raise ValueError("File not found or not a regular file")
+        with (
+            source_revision(file_path, hash_source=hash_source or measure_full_disk) as (digest, size),
+            open_abi_netcdf(file_path, engine=engine) as raw,
+        ):
+            if measure_full_disk:
+                _, metadata = inspect_packed_scan(raw, source_sha256=digest, measure_full_disk=True)
+            else:
+                metadata = inspect_decoded_scan(_decode_source(raw), source_sha256=digest)
+        metadata["global_attrs"].update(file_path=str(file_path.absolute()), file_size_mb=size / (1024**2))
+        return metadata, None
+    except Exception as exc:
+        return None, {
+            "file_path": str(file_path.absolute()),
+            "error_message": f"Failed to extract metadata: {exc}",
+            "timestamp": pd.Timestamp.now(),
+        }
+
+
+def _scan_records(
+    paths: Iterable[str | PathLike], workers: int, *, hash_sources: bool, measure_full_disk: bool
+) -> Iterator[tuple[dict | None, dict | None]]:
+    """Keep the submission queue bounded and emit results in input order."""
+    if type(workers) is not int or workers < 1:
+        raise ValueError("workers must be a positive integer")
+    inspect = partial(_inspect_file, hash_source=hash_sources, measure_full_disk=measure_full_disk)
+    if workers == 1:
+        yield from map(inspect, paths)
+        return
+    # Each worker opens its own NetCDF handles without inheriting the parent's HDF5 state.
+    # A complete scan can otherwise retain decompressed chunks from all 32 fields.
+    initialize = partial(netCDF4.set_chunk_cache, size=4 * 1024 * 1024)
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn"), initializer=initialize) as pool:
+        for batch in batched(paths, 16 * workers):
+            yield from pool.map(inspect, batch)
+
+
 class GOESMetadataCatalog:
     """Hold observation, band, quality and validation tables for a local inventory.
 
@@ -342,41 +425,47 @@ class GOESMetadataCatalog:
         hash_source: bool = False,
         measure_full_disk: bool = False,
     ) -> dict | None:
-        """Inspect one local scan, recording a failure in validation_errors.
+        """Inspect one local scan without adding its successful record to the tables.
 
-        Measurements imply hashing. The returned record is added to the
-        catalogue only by scan_files or scan_directory.
+        Return a metadata record, or None after recording the failure in
+        validation_errors. Set hash_source to identify the file revision.
+        Measuring full-disk support also hashes the file and reads all pairs.
+        Use scan_files or scan_directory to accumulate successful records.
         """
-        file_path = Path(file_path)
-        try:
-            if not abi_netcdf.GOES_FILENAME_PATTERN.fullmatch(file_path.name):
-                raise ValueError("Invalid GOES filename pattern")
-            if not file_path.is_file():
-                raise ValueError("File not found or not a regular file")
-            with source_revision(file_path, hash_source=hash_source or measure_full_disk) as (digest, size):
-                with open_abi_netcdf(file_path, engine=engine) as raw:
-                    if measure_full_disk:
-                        _, metadata = inspect_packed_scan(raw, source_sha256=digest, measure_full_disk=True)
-                    else:
-                        metadata = inspect_decoded_scan(_decode_source(raw), source_sha256=digest)
-            metadata["global_attrs"].update(file_path=str(file_path.absolute()), file_size_mb=size / (1024**2))
-            return metadata
-
-        except Exception as e:
-            error_msg = f"Failed to extract metadata: {str(e)}"
-            self._log_validation_error(file_path, error_msg)
-            return None
+        record, error = _inspect_file(
+            file_path, engine=engine, hash_source=hash_source, measure_full_disk=measure_full_disk
+        )
+        if error is not None:
+            self._pending_errors.append(error)
+        return record
 
     def scan_files(
-        self, file_paths: Iterable[str | PathLike], *, hash_sources: bool = False, measure_full_disk: bool = False
+        self,
+        file_paths: Iterable[str | PathLike],
+        *,
+        hash_sources: bool = False,
+        measure_full_disk: bool = False,
+        workers: int = 1,
     ) -> "GOESMetadataCatalog":
-        """Accumulate local scans and their issues, keeping the input order."""
+        """Append successful records in input order and return this catalogue.
+
+        Invalid inputs appear in validation_errors. By default, inspection
+        omits the byte digest and full-disk statistics. Set hash_sources for
+        revision identity or measure_full_disk for both digest and support.
+
+        Use workers > 1 to inspect independent files in separate processes.
+        The default runs in the calling process. Only the parent adds rows.
+        An invalid worker count or an unkeyed legacy catalogue raises ValueError.
+        """
         if not self._observations.empty and "source_sha256" not in self._observations:
             raise ValueError("Keep the legacy catalog separate and scan into a new catalog")
         observations, bands, quality = [], [], []
-        for path in file_paths:
-            record = self.scan_file(path, hash_source=hash_sources, measure_full_disk=measure_full_disk)
-            if record is not None:
+        for record, error in _scan_records(
+            file_paths, workers, hash_sources=hash_sources, measure_full_disk=measure_full_disk
+        ):
+            if error is not None:
+                self._pending_errors.append(error)
+            else:
                 observations.append(record["global_attrs"])
                 bands.extend(record["band_statistics"])
                 quality.append(record["data_quality"])
@@ -391,13 +480,20 @@ class GOESMetadataCatalog:
         *,
         hash_sources: bool = False,
         measure_full_disk: bool = False,
+        workers: int = 1,
     ) -> "GOESMetadataCatalog":
-        """Scan every matching path, reporting invalid filenames alongside other errors."""
+        """Scan paths matching a directory glob and return this catalogue.
+
+        The default pattern includes nested .nc files. Matching paths with
+        invalid filenames appear in validation_errors. Hashing, full-disk
+        measurement and worker count follow scan_files. A missing directory
+        raises ValueError.
+        """
         root = Path(directory)
         if not root.is_dir():
             raise ValueError(f"Directory not found: {root}")
         return self.scan_files(
-            sorted(root.glob(pattern)), hash_sources=hash_sources, measure_full_disk=measure_full_disk
+            sorted(root.glob(pattern)), hash_sources=hash_sources, measure_full_disk=measure_full_disk, workers=workers
         )
 
     def _add_rows(self, observations: list, band_stats_list: list, data_quality_list: list) -> None:
@@ -419,16 +515,6 @@ class GOESMetadataCatalog:
             new_errors_df = pd.DataFrame(self._pending_errors)
             self._validation_errors = pd.concat([self._validation_errors, new_errors_df], ignore_index=True)
             self._pending_errors = []
-
-    def _log_validation_error(self, file_path: Path, error_msg: str) -> None:
-        """Retain failures outside the observation tables."""
-        self._pending_errors.append(
-            {
-                "file_path": str(file_path.absolute()),
-                "error_message": error_msg,
-                "timestamp": pd.Timestamp.now(),
-            }
-        )
 
     @staticmethod
     def files_from_csv(output_dir: str | PathLike) -> list[str]:

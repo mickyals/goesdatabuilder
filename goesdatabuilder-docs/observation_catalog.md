@@ -4,34 +4,46 @@ Use `GOESMetadataCatalog` to inspect GOES ABI MCMIP NetCDF headers and scalar me
 
 ## Export and rediscover inputs
 
-Use a new catalog directory for the first export. This example takes the six originals in the verified digest cache from the [M02 run](refactor/runs/2026-12-29-catalog.md). Run from the repository root with `M02_CACHE` set.
+Start with a directory of local originals and a fresh export directory. The catalogue is useful for inspection before a build. The builder checks its own inputs independently.
 
 ```python
-import csv
-import os
 from pathlib import Path
 
 from goesdatabuilder import GOESMetadataCatalog, discover_goes_files
 
-cache = Path(os.environ["M02_CACHE"])
-with open("goesdatabuilder-docs/refactor/goes16-point-checks.csv", newline="") as stream:
-    rows = list(csv.DictReader(stream))
-sources = [cache / row["file_sha256"] / Path(row["url"]).name for row in rows]
-
-catalog = GOESMetadataCatalog().scan_files(sources, hash_sources=True)
+catalog = GOESMetadataCatalog().scan_directory("data/scans", hash_sources=True)
 print(catalog.summary())
 if not catalog.validation_errors.empty:
     raise ValueError(catalog.validation_errors)
-assert set(catalog.observations.source_sha256) == {row["file_sha256"] for row in rows}
+if not len(catalog):
+    raise ValueError("Choose a directory containing ABI scans")
 
-out = Path("output/six-scans")
+out = Path("output/catalog")
 catalog.to_csv(out)
 reloaded = GOESMetadataCatalog.from_csv(out)
 files = discover_goes_files(out)
-assert len(files) == len(reloaded) == 6
+assert len(files) == len(reloaded) == len(catalog)
 ```
 
+`discover_goes_files` accepts a file, iterable of paths, directory, newline-delimited list or exported catalogue. For a directory, `observations.csv` takes precedence. By default, discovery keeps matching filenames and sorts by filename coverage start. Use `sort=False` to keep unmatched inputs in their original order. The [YAML directory inventory](configs/configuration.md#define-the-population) includes all nested `.nc` files.
+
 `scan_directory(directory, pattern="**/*.nc", hash_sources=True)` discovers files by glob and requests a digest for each candidate. Repeated calls to `scan_files` or `scan_directory` accumulate candidates. A repeated observation does not establish another hour of data.
+
+### Inspect a large inventory
+
+`scan_files` and `scan_directory` take an optional `workers` count. The default of one runs in the current process. A larger value uses separate processes, each opening and closing its own files. For a script, start the scan under the standard Python entry point guard.
+
+```python
+from goesdatabuilder import GOESMetadataCatalog
+
+if __name__ == "__main__":
+    catalog = GOESMetadataCatalog().scan_directory("data/scans", workers=2)
+    print(catalog.summary())
+```
+
+Choose the smallest inspection that answers the question. Header inspection reads declarations and scalar metrics. `hash_sources=True` adds a full byte pass. `measure_full_disk=True` also reads the original images and measures support. The builder measures its own inputs, so a separate full-disk audit is optional.
+
+Workers send metadata and validation failures back in input order. Only the parent accumulates the tables. A few workers can help when files are independent and storage can serve concurrent reads. Each process adds memory use and startup cost. Time your own workload before raising the count. This setting applies to catalogue inspection. Publication and recovery retain one coordinator.
 
 ## Inspect a single source
 
@@ -63,7 +75,7 @@ Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band
 | File | Contents |
 |---|---|
 | `observations.csv` | Promoted source attributes, absolute path, size in MiB, timestamp, bounds, digest and `inspection_issues` as a JSON list |
-| `band_statistics.csv` | 16 rows per scan with the band number, CMI and DQF presence, reported min, max, mean, standard deviation and nullable outlier count |
+| `band_statistics.csv` | One row per band (16 for a source inspection, selected bands in a build) with the band number, CMI and DQF presence, reported min, max, mean, standard deviation and nullable outlier count |
 | `global_data_quality.csv` | Source identity and the reported GRB and L0 error percentages |
 | `validation_errors.csv` | Rejected paths, error messages and timestamps. A clean export may omit this table. |
 
@@ -71,7 +83,7 @@ The `observations`, `band_statistics`, `data_quality` and `validation_errors` pr
 
 ### What a catalogue row can establish
 
-`has_cmi` and `has_dqf` indicate field presence. Reported means and error rates do not measure joint support. Use the [full-disk example](../README.md#measure-full-disk-support-and-daylight) for that question. Use a new directory for this schema.
+`has_cmi` and `has_dqf` indicate field presence. Reported means and error rates do not measure joint support. Use the [full-disk example](storage.md#measure-full-disk-support-and-daylight) for that question. Use a new directory for this schema.
 
 `scan_file`, `scan_files` and `scan_directory` accept `measure_full_disk=True`. Each measured scan takes a SHA-256 byte pass and one packed NetCDF open. It checks the full ordered axes and field links, reads aligned strips of both fields and measures daylight from the scan geometry. With an already open packed dataset and a digest you have verified independently, `decoded, record = inspect_packed_scan(raw, source_sha256=digest, measure_full_disk=True)` performs the same inspection. Use the decoded view before closing the source. The planner and writer recheck revisions independently.
 
@@ -85,7 +97,7 @@ Support counts use the entire native rectangle, including space. Joint support r
 
 `daylight_fraction` is `daylight_pixel_count / earth_pixel_count` in [0, 1]. The [geometric method](refactor/GOES-refactor-framework.md#prepared-timesteps) excludes space and uses the decoded scan time. The formula does not inspect brightness or flags. Time issues leave illumination unmeasured. Missing optional outlier counts do not invalidate the observation.
 
-`full_disk_selection(plan)` takes a [time series plan](../README.md#plan-native-groups) and returns one decision per unique revision. It leaves the catalogue intact. Inventory labels with no file remain gaps in the plan. Keep the decision table with that plan.
+`full_disk_selection(plan)` takes a [time series plan](storage.md#plan-native-groups) and returns one decision per unique revision. It leaves the catalogue intact. Inventory labels with no file remain gaps in the plan. Keep the decision table with that plan.
 
 - **Eligible** requires an unambiguous revision, a keyed global quality record and all measured pairs selected by the plan, by default all 16. Selected C01–C06 may have zero joint support. Each selected C07–C16 requires a positive count. A complete source catalogue can evaluate a partial plan. Changing read bands leaves membership unchanged.
 - **Excluded** identifies the emissive bands with confirmed zero support.
@@ -93,7 +105,7 @@ Support counts use the entire native rectangle, including space. Joint support r
 
 Daylight fraction never filters a scan. Counts describe the source. Independent comparison with all stored fields and the planned bindings is still required before publication.
 
-For a [prepared collection](../README.md#open-a-prepared-collection), the writer measures support and daylight while preserving the native scans. Each committed revision owns its three CSV tables in `catalog/<source_sha256>/`. Preparation reloads those records together and calls `full_disk_selection` once over the inventory. An excluded revision retains its native slot, catalogue and reason. A failed extraction or missing decision blocks preparation. A plain catalogue export alone cannot establish completed storage.
+For a [prepared collection](storage.md#open-a-prepared-collection), the writer measures support and daylight while preserving the native scans. Each committed revision owns its three CSV tables in `catalog/<source_sha256>/`. Preparation reloads those records together and calls `full_disk_selection` once over the inventory. An excluded revision retains its native slot, catalogue and reason. A failed extraction or missing decision blocks preparation. A plain catalogue export alone cannot establish completed storage.
 
 ### Times and queries
 
@@ -107,4 +119,4 @@ For a [prepared collection](../README.md#open-a-prepared-collection), the writer
 
 Legacy quality CSVs lack an observation key. They remain readable without assigning identities by row position. Rescan original files into a new directory to obtain keyed metrics. Keep the old directory for comparison.
 
-`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. An empty snapshot cannot silently leave old observation or metric rows in place. A crash during a multi-file write can still leave a partial snapshot. Only the [generation publisher](../README.md#publish-a-local-collection) checks the full relationship between committed slots, their catalogues and the source files before making them visible together.
+`to_csv` writes a snapshot. `append_to_csv` writes all accumulated rows, so pass only the new batch. It checks existing headers before any append and restores the previous column order. Neither operation converts a legacy directory to the keyed layout. An empty snapshot cannot silently leave old observation or metric rows in place. A crash during a multi-file write can still leave a partial snapshot. Only the [generation publisher](storage.md#publish-a-local-collection) checks the full relationship between committed slots, their catalogues and the source files before making them visible together.

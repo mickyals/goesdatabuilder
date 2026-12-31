@@ -1,4 +1,4 @@
-"""M02 CATALOG. Compare the two inspection paths against the original files."""
+"""Compare the two inspection paths against the original files."""
 
 import os
 import shutil
@@ -19,7 +19,14 @@ from tests.reference import verified_inventory
 KEY = ["observation_id", "dataset_name", "source_sha256"]
 
 
-@unittest.skipUnless(os.environ.get("M02_CACHE"), "Blocked: provide all six verified originals via M02_CACHE")
+class CatalogWorkers(unittest.TestCase):
+    def test_validate_workers_before_scanning(self):
+        for count in (0, -1, True, 1.5, "2"):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "workers"):
+                Catalog().scan_files([], workers=count)
+
+
+@unittest.skipUnless(os.environ.get("GOES_TEST_DATA"), "Blocked: provide all six verified originals via GOES_TEST_DATA")
 class CatalogRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -30,6 +37,21 @@ class CatalogRoundTrip(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
+
+    def test_parallel_inspection(self):
+        for path in self.paths:
+            (self.root / path.name).symlink_to(path.absolute())
+        for name in ("invalid.nc", "bad.nc"):
+            (self.root / name).touch()
+        paths = sorted(self.root.glob("*.nc"))
+        serial = Catalog().scan_files(iter(paths), hash_sources=True)
+        parallel = Catalog().scan_directory(self.root, hash_sources=True, workers=2)
+        for attr in ("observations", "band_statistics", "data_quality"):
+            pd.testing.assert_frame_equal(getattr(serial, attr), getattr(parallel, attr))
+        fields = ["file_path", "error_message"]
+        pd.testing.assert_frame_equal(serial.validation_errors[fields], parallel.validation_errors[fields])
+        self.assertEqual(parallel.summary()["invalid_files"], 2)
+        self.assertEqual(len(parallel), 6)
 
     def test_discover_clean_export(self):
         catalog = Catalog().scan_files(self.paths)

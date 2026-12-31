@@ -9,7 +9,9 @@ import numpy as np
 from tests.reference import DAYLIGHT, EVIDENCE, records, verified_source
 
 
-@unittest.skipUnless(os.environ.get("M01_SOURCE"), "Blocked: provide the verified daylight NetCDF via M01_SOURCE")
+@unittest.skipUnless(
+    os.environ.get("GOES_TEST_SOURCE"), "Blocked: provide the verified daylight NetCDF via GOES_TEST_SOURCE"
+)
 class SourceControl(unittest.TestCase):
     def test_wrong_address_same_quality(self):
         source, row = verified_source()

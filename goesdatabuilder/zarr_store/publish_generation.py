@@ -211,6 +211,22 @@ def publish_generation(
     previously published generations unchanged. The atomic rename is the reader
     transition. A failed directory sync after rename can leave the new pointer
     visible, so inspect it before retrying. No generation is deleted.
+
+    Parameters
+    ----------
+    root : str or Path
+        Local POSIX publication directory with a single coordinator.
+    generation : str
+        Prepared child name under generations.
+    sources : mapping
+        Original labels, local paths and known gaps, including exclusions.
+    bands, encoding : optional
+        Same build selection and lossless encoding used for the candidate.
+
+    Returns
+    -------
+    pathlib.Path
+        Verified generation directory, retained for existing readers.
     """
     root = Path(root).absolute()
     dest = _generation(root, generation)

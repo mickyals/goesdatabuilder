@@ -1,4 +1,4 @@
-"""M03 controls against the six original NetCDFs and the local PUBLISH trial."""
+"""Check geographic queries against six original scans and a local publication."""
 
 import hashlib
 import json
@@ -53,7 +53,9 @@ def reads():
         yield requests
 
 
-@unittest.skipUnless(os.getenv("M03_ROOT") and os.getenv("M02_CACHE"), "Requires the PUBLISH trial and six originals")
+@unittest.skipUnless(
+    os.getenv("GOES_TEST_ROOT") and os.getenv("GOES_TEST_DATA"), "Requires a local publication and six originals"
+)
 class Queries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,7 +74,7 @@ class Queries(unittest.TestCase):
         for slot in cls.by_slot:
             hashed = []
             with reads() as opened, index_reads() as pages, patch.object(hashlib, "file_digest", account):
-                view = open_goes(os.environ["M03_ROOT"], orbital_slot=slot)
+                view = open_goes(os.environ["GOES_TEST_ROOT"], orbital_slot=slot)
             cls.addClassCleanup(view.close)
             print(slot, "whole-file hashes/bytes", len(hashed), sum(hashed))
             print(slot, "index pages/bytes at open", len(pages), sum(pages))
@@ -297,7 +299,7 @@ class Queries(unittest.TestCase):
         self.assertTrue(np.all(contributors.DQF_C13.compute().values == 0))
 
     def test_group_order_and_definitions(self):
-        with open_published_groups(os.environ["M03_ROOT"], chunks={}) as (_, published):
+        with open_published_groups(os.environ["GOES_TEST_ROOT"], chunks={}) as (_, published):
             groups = {key: published[key] for key in reversed(self.plan["groups"])}
             reverse = _orbital_view(groups, "GOES-East")
             xr.testing.assert_identical(

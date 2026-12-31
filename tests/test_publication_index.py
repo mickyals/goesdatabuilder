@@ -57,11 +57,13 @@ def imagery(requests):
     return [p for p, _, _ in requests if p.parts[-5] in NATIVE_FIELDS]
 
 
-@unittest.skipUnless(os.getenv("M041_ROOT") and os.getenv("M02_CACHE"), "Requires the six-scan indexed publication")
+@unittest.skipUnless(
+    os.getenv("GOES_TEST_ROOT") and os.getenv("GOES_TEST_DATA"), "Requires the six-scan indexed publication"
+)
 class IndexedPublication(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(os.environ["M041_ROOT"])
+        cls.root = Path(os.environ["GOES_TEST_ROOT"])
         cls.pointer = json.loads((cls.root / "CURRENT.json").read_bytes())
         cls.dest = cls.root / "generations" / cls.pointer["generation"]
         cls.files = {row["case_id"]: (path, row) for path, row in verified_inventory().items()}

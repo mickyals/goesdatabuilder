@@ -110,12 +110,24 @@ def _point_location(ds: xr.Dataset, mapping: str, latitude: float, longitude: fl
 
 
 def read_native_point(ds: xr.Dataset, band: int, *, latitude: float, longitude: float) -> dict[str, Any]:
-    """Return the nearest native centre per scan axis, with its original quality.
+    """Read one pair at the nearest native centre on each scan axis.
 
-    Use a decoded, full-disk, single-scan NetCDF or native Zarr dataset.
-    Coverage follows the source image bounds. An exact tie or
-    invisible point has no selected measurement. This function never opens
-    or closes the caller's dataset.
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Caller-owned, decoded full disk with a single observation.
+    band : int
+        ABI band number present in the dataset.
+    latitude, longitude : float
+        Requested position in degrees.
+
+    Returns
+    -------
+    dict
+        Observation identity, query, time, units and status. A selected
+        centre also has native indices, centre coordinates, value and
+        quality. A missing measurement may retain its flag. A tie or point
+        outside coverage has no selected measurement.
     """
     if "time" in ds.dims:
         if ds.sizes["time"] != 1:

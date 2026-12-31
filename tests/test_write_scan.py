@@ -26,7 +26,9 @@ from goesdatabuilder.zarr_store.write_scan import _write_field
 from tests.reference import DOCS, records, verified_source
 
 
-@unittest.skipUnless(os.environ.get("M01_SOURCE"), "Blocked: provide the verified daylight NetCDF via M01_SOURCE")
+@unittest.skipUnless(
+    os.environ.get("GOES_TEST_SOURCE"), "Blocked: provide the verified daylight NetCDF via GOES_TEST_SOURCE"
+)
 class NativeScan(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

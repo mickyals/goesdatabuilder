@@ -99,6 +99,20 @@ def copy_generation(root: str | Path, store: Store | StorePath, *, expected_gene
     the caller's store open. All copied objects are read back before the final
     verification record is installed. Never overwrite or clean up a failed
     prefix. Inspect an ambiguous final write before retrying at a new prefix.
+
+    Parameters
+    ----------
+    root : str or Path
+        Local publication directory containing CURRENT.json.
+    store : Store or StorePath
+        Writable, listable Zarr destination outside the local publication.
+    expected_generation : str, optional
+        Reject a different generation before writing the copy.
+
+    Returns
+    -------
+    zarr.storage.StorePath
+        Verified prefix for use with open_goes or open_published_groups.
     """
     root = Path(root).absolute()
     prefix = _store_path(store)

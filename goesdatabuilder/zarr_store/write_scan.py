@@ -112,9 +112,20 @@ def write_native_scan(
     expected_sha256: str | None = None,
     expected_observation_id: str | None = None,
 ) -> Path:
-    """Preserve one NetCDF revision at slot zero in a new local native store.
+    """Write one full scan to a new, standalone local Zarr group.
 
-    An explicit destination is mandatory. A failed build leaves existing stores untouched.
+    Parameters
+    ----------
+    source, destination : str or Path
+        Local NetCDF file and a new output path. Existing stores are protected.
+    expected_sha256, expected_observation_id : str, optional
+        Require a matching byte revision or observation identity, respectively.
+
+    Returns
+    -------
+    pathlib.Path
+        Group containing all band pairs at time position zero. Open it with
+        xarray.open_zarr. Orbital queries require a published collection.
     """
     if "://" in str(source) or "://" in str(destination):
         raise ValueError("Expected local source and destination paths")

@@ -25,6 +25,28 @@ All functions expect coordinates in degrees on a PlateCarree (equirectangular) g
 - **RGB arrays**: (M, N, 3) float32/64 in [0, 1]
 - Keep longitude, latitude and data in the same order. A native window can have its northernmost row first.
 
+## Plot a native xarray window
+
+This example uses the June C13 scan from [geographic analysis](analysis.md). Select a local window with finite centre coordinates and compute a single observation while the reader is open. The two figures use the same row order. The quality legend comes from the selected scan’s own group.
+
+```python
+from goesdatabuilder import load_recipe, open_goes, select_geographic
+from goesdatabuilder.plotting import plot_dqf, plot_scalar
+
+root = load_recipe("configs/build.yaml").root
+hour = slice("2024-06-28T18", "2024-06-28T18")
+with open_goes(root, orbital_slot="GOES-East", time=hour, bands=[13]) as east:
+    region = select_geographic(east, latitude=(42, 45), longitude=(-81, -78))
+    scan = region.isel(time=0).compute()
+
+lon, lat = scan.longitude.values, scan.latitude.values
+definition = scan.attrs["quality_definitions"][scan.group_id.item()]["DQF_C13"]
+temperature, _ = plot_scalar(lon, lat, scan.CMI_C13.values, cmap="magma", title="C13", label="K")
+quality, _ = plot_dqf(lon, lat, scan.DQF_C13.values, definition=definition, title="C13 quality")
+```
+
+Cartopy can download Natural Earth features when a map is first rendered. For full-disk previews in scan angles and regular geographic views, see the [tutorial](../notebooks/01_native_goes.ipynb).
+
 ## Common Parameters
 
 The following parameters appear on most `plot_*` functions and share the same meaning throughout:
@@ -412,7 +434,7 @@ plot_rgb(lon, lat, stack_rgb(r, g, b),
 
 ### Triangulation Architecture
 
-All triangulation flows through `build_triangulation`, which supports two modes via its parameters:
+All triangulation flows through `build_triangulation`, which supports the following choices.
 
 - **Sparse mode** (`n_points=500`): Subsamples the full coordinate set for lightweight overlays on disk/hull plots
 - **Dense mode** (`bounds=(...)` without `n_points`): Triangulates all points within a bounding box for detailed nadir views
@@ -425,7 +447,6 @@ The returned `mask` array enables data subsetting without recomputing bounding b
 - `pcolormesh` is used for scalar fields (handles irregular grids, rasterizes efficiently)
 - RGB composites use the same geographic mesh convention as scalar fields.
 - Sparse triangulation with ~500 points renders quickly; full-resolution nadir views should be spatially bounded to avoid overwhelming the renderer
-- 50m Natural Earth features are cached after first download
 
 ## Error Handling
 

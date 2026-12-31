@@ -67,7 +67,7 @@ type Bands = list[int] | tuple[int, ...] | None
 
 
 def normalize_bands(bands: Bands = None) -> list[int]:
-    """Require a nonempty set of distinct ABI band numbers in canonical order."""
+    """Return distinct requested band numbers in ascending order, rejecting duplicates."""
     if bands is None:
         return list(ALL_BANDS)
     if (
@@ -108,7 +108,22 @@ def source_revision(path: Path, *, hash_source: bool = True) -> Iterator[tuple[s
 
 
 def open_abi_netcdf(path: str | PathLike, *, engine: str = "netcdf4") -> xr.Dataset:
-    """Open one packed source directly. Use as a context manager to own the handle."""
+    """Open an ABI NetCDF file with its original packed values and attributes.
+
+    Parameters
+    ----------
+    path : str or path-like
+        Source file to open. This low-level reader does not validate the scan.
+    engine : str, optional
+        xarray backend name. Defaults to "netcdf4".
+
+    Returns
+    -------
+    xarray.Dataset
+        File-backed arrays without CF decoding or Dask chunking. Use a context
+        manager and load any values needed after exit. Fill codes, signed
+        storage and packing coefficients remain available for inspection.
+    """
     return xr.open_dataset(path, engine=engine, decode_cf=False, chunks=None, cache=False)
 
 

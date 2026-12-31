@@ -1,4 +1,4 @@
-"""M05 controls on the Toronto archive originals and independently reopened Zarr."""
+"""Compare interpolation on the Toronto archive originals and independently reopened Zarr."""
 
 import os
 import unittest
@@ -28,7 +28,7 @@ def derive(view, band, box, lat, lon):
 
 
 @unittest.skipUnless(
-    os.getenv("M02_CACHE") and os.getenv("M041_ROOT"), "Requires the six originals and indexed publication"
+    os.getenv("GOES_TEST_DATA") and os.getenv("GOES_TEST_ROOT"), "Requires the six originals and indexed publication"
 )
 class Derived(unittest.TestCase):
     @classmethod
@@ -36,7 +36,8 @@ class Derived(unittest.TestCase):
         inventory = verified_inventory()
         cls.paths = {row["case_id"]: path for path, row in inventory.items()}
         cls.path = cls.paths[DAYLIGHT]
-        cls.root = os.environ["M041_ROOT"]
+        cls.digest = inventory[cls.path]["file_sha256"]
+        cls.root = os.environ["GOES_TEST_ROOT"]
         cls.day = open_goes(cls.root, orbital_slot="GOES-East", time=HOUR, bands=[1, 13, 15])
         cls.addClassCleanup(cls.day.close)
 
@@ -175,7 +176,7 @@ class Derived(unittest.TestCase):
             ]:
                 expected = derive(original, band, box, lat, lon)
                 actual = derive(self.day, band, box, lat, lon)
-                self.assertEqual(actual.source_sha256.item(), self.path.parent.name)
+                self.assertEqual(actual.source_sha256.item(), self.digest)
                 self.assertIn("generation", actual.attrs)
                 del actual.attrs["generation"]
                 xr.testing.assert_identical(expected, actual)

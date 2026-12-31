@@ -1,6 +1,6 @@
 # Selected storage and explicit interpolation
 
-Working tree on `refactor/native-goes-zarr` from `2ced3e2b514c57cb6a7e3af18102a3cb70413bf4`. The [ledger](2026-12-31-representation.csv) carries forward the [previous 20 passes](2026-12-30-precision.csv) and adds DQF-01, DQF-02, GRID-01 and EQUIV-01. RATE and DRIFT remain unrun over the full interval. The [research handoff](../../native-handoff.md) explains the two timed builds and the separate checks for the receiving team.
+Working tree on `refactor/native-goes-zarr` from `2ced3e2b514c57cb6a7e3af18102a3cb70413bf4`. The [ledger](2026-12-31-representation.csv) carries forward the [previous 20 passes](2026-12-30-precision.csv) and adds DQF-01, DQF-02, GRID-01 and EQUIV-01. RATE and DRIFT remain unrun over the full interval. The [research handoff](../native-handoff.md) explains the two timed builds and the separate checks for the receiving team.
 
 ## Question and controls
 
@@ -89,7 +89,7 @@ bash -n tests/profile_week.sh
 "$PY" -B -u -m tests.verify_regions
 ```
 
-For the sharded check use the selected example in the [README](../../../README.md#choose-bands-representation-and-backend) with `root` under scratch, `generation: day` and `sources` mapping label `day` to the verified daylight file. Build then publish. Repeat `tests.verify_regions` with `M041_ROOT` pointing to that new root. Keep that variable local to the check. The five-case wheel replay used the four single-day or geometry cases below and the invalid-recipe control. For the geometry case the 2017 grid comes directly from its original.
+For the sharded check use the selected example in the [README](../../configs/configuration.md#choose-the-representation) with `root` under scratch, `generation: day` and `sources` mapping label `day` to the verified daylight file. Build then publish. Repeat `tests.verify_regions` with `M041_ROOT` pointing to that new root. Keep that variable local to the check. The five-case wheel replay used the four single-day or geometry cases below and the invalid-recipe control. For the geometry case the 2017 grid comes directly from its original.
 
 ```bash
 M041_ROOT="$TMPDIR/partial" run_native_tests \
@@ -104,7 +104,7 @@ The [offline wheel procedure](2026-12-30-consolidation.md#wheel-and-tests) used 
 
 ## July single-scan checks
 
-Run from the repository root or the wheel test directory with the same tests, configs and refactor manifests. The full launcher is [reserved for the researcher](../../native-handoff.md#compare-compression-and-throughput-on-the-july-week). Its inventory preflight was run independently and checked 176 manifest entries and file sizes. Full-file hashes are checked during construction. A separate arithmetic test of the report used 176 counter labels, reversed verification order and known durations to check alignment, percentiles and the slowest rolling day. It gives no evidence about archive throughput.
+Run from the repository root or the wheel test directory with the same tests, configs and refactor manifests. The full launcher is [reserved for the researcher](../native-handoff.md#compare-compression-and-throughput-on-the-july-week). Its inventory preflight was run independently and checked 176 manifest entries and file sizes. Full-file hashes are checked during construction. A separate arithmetic test of the report used 176 counter labels, reversed verification order and known durations to check alignment, percentiles and the slowest rolling day. It gives no evidence about archive throughput.
 
 ```bash
 arguments=(--manifest goesdatabuilder-docs/refactor/intervals/g16-20240703-176.csv \

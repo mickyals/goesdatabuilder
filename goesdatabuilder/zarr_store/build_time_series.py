@@ -95,11 +95,24 @@ def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
 def plan_time_series(
     sources: Inventory, *, bands: Bands = None, encoding: dict | None = None, expected: dict | None = None
 ) -> dict:
-    """Map labeled local files to revisions and each unique revision to a group and slot.
+    """Map labelled local files to revisions and assign each revision a group and slot.
 
-    Use None for an explicitly missing entry. Slot numbers are local to this
-    inventory. Supply the saved plan as expected on replay to reject changes
-    before any writes. No cadence, gap filling or precedence is inferred.
+    Parameters
+    ----------
+    sources : mapping
+        Local paths by label. Use None for an explicitly missing entry.
+    bands : list of int, optional
+        CMI and DQF pairs to preserve. Omission selects all sixteen.
+    encoding : dict, optional
+        Lossless layout and codec settings for the science arrays.
+    expected : dict, optional
+        Frozen plan to compare on replay. A mismatch raises ValueError.
+
+    Returns
+    -------
+    dict
+        Inventory, ordered groups and revision addresses for this build.
+        Slot numbers are local to the plan. No cadence or gaps are inferred.
 
     Representation invariants
     -------------------------

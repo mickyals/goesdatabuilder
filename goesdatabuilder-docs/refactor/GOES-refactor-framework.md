@@ -363,7 +363,7 @@ Let `S_g` be the ordered revisions of group `g` and `E(s)` the [full-disk decisi
 
 For example, removing the 18 UTC revision from the prepared view of the four compatible scans leaves physical positions `[0, 2, 3]`. The 19 UTC observation occupies prepared position 1 and physical slot 2. Its original source digest resolves both addresses. Explicit inventory gaps have no slot. Repeated labels for identical bytes share one slot and one decision.
 
-The [collection builder](../../goesdatabuilder/zarr_store/build_time_series.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../../README.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
+The [collection builder](../../goesdatabuilder/zarr_store/build_time_series.py) records the rule version, manifest and receipt fingerprints, and one decision with its reason per revision in `prepared.json`. A confirmed zero on an emissive band excludes only that revision. An unresolved decision blocks the candidate and reports the revision and issue. A failed write remains pending. An existing index must agree with the verified commitments and a fresh selection over the committed catalogue. An independent comparison includes every source, including excluded revisions. The [opening example](../storage.md#open-a-prepared-collection) applies to an unpublished, stable local candidate.
 
 ### Local publication
 
@@ -382,7 +382,7 @@ This guarantee assumes trusted, cooperating processes on one local POSIX filesys
 
 ### Orbital slot queries
 
-**30 December 2026 · Researcher decision.** Organise the research view by the source's orbital slot. Preserve the platform and revision of each observation. Keep original compatible storage groups underneath a single decoded xarray dataset. This avoids a new stored copy and a second catalogue of field definitions. See the [example](../../README.md#select-a-native-region-through-time) and [M03 controls](REAL-DATA.md#orbital-slot-and-geographic-queries).
+**30 December 2026 · Researcher decision.** Organise the research view by the source's orbital slot. Preserve the platform and revision of each observation. Keep original compatible storage groups underneath a single decoded xarray dataset. This avoids a new stored copy and a second catalogue of field definitions. See the [example](../analysis.md#select-a-native-region-through-time) and [M03 controls](REAL-DATA.md#orbital-slot-and-geographic-queries).
 
 For a pinned generation, let `S` be its prepared revisions, `o(s)` the declared slot, `p(s)` the platform and `t(s)` the UTC observation instant. Select in increasing observation time. Never assign the period of a missing scan to either neighbour.
 
@@ -424,7 +424,7 @@ The [commands](../../goesdatabuilder/__main__.py) translate the recipe to the ex
 
 ### Researcher-selected representation
 
-**31 December 2026 · M04.3 and M04.4.** The researcher controls the [representation](../../README.md#choose-bands-representation-and-backend). The library verifies the preservation guarantees. The recipe selects a backend by name for transfer and retrieval. The caller supplies the authenticated Store. Construction, recovery and the pointer switch remain local POSIX operations.
+**31 December 2026 · M04.3 and M04.4.** The researcher controls the [representation](../configs/configuration.md#choose-the-representation). The library verifies the preservation guarantees. The recipe selects a backend by name for transfer and retrieval. The caller supplies the authenticated Store. Construction, recovery and the pointer switch remain local POSIX operations.
 
 Freeze the selected pairs, science chunks, optional spatial shards, filters, byte serializer and compressors with the inventory. Absence of these optional plan entries means the original 16 pairs and default representation. Bind all physical headers to the layout digest. The independent publisher checks the encoded declarations against the requested representation and compares every signed code with its original. Each physical object belongs to one timestep. A multi-time shard or chunk could overwrite a committed observation during recovery and is rejected. Shards contain whole chunks. Require all in-domain inner chunks, even for all-zero fields. Hash each physical shard. Read and check its entire encoded buffer before returning any requested subrange. Count repeated reads in the comparison.
 
@@ -446,7 +446,7 @@ For G16-20240628-18 the temporal lookup gives physical position 1. At Toronto, t
 
 ### Zarr store compatibility
 
-**30 December 2026 · Researcher decision.** Build and verify with the [local POSIX protocol](#local-publication), then [copy one sealed generation](../../README.md#copy-a-published-generation-to-a-zarr-store) to an exclusive, fresh prefix. The caller supplies a configured Zarr Store or StorePath, including for S3. Keep storage credentials and driver selection with the caller. A local publication root resolves its pointer once. A supplied store identifies one immutable generation directly.
+**30 December 2026 · Researcher decision.** Build and verify with the [local POSIX protocol](#local-publication), then [copy one sealed generation](../storage.md#copy-a-published-generation-to-a-zarr-store) to an exclusive, fresh prefix. The caller supplies a configured Zarr Store or StorePath, including for S3. Keep storage credentials and driver selection with the caller. A local publication root resolves its pointer once. A supplied store identifies one immutable generation directly.
 
 **Copy contract.** Recheck the prepared digest, slot receipts, catalogue and complete publication index locally. Reconstruct the index in original slot order using the sealed orbital declarations. Copy the recorded metadata, all physical slots including exclusions, catalogue, receipts, manifest, preparation record and index. Require byte equality after each write and a successful checked index range read. Install the verification record last. A failed data transfer cannot advertise a generation. A lost response after the last write is ambiguous. Preserve the prefix and inspect its record before retrying. Require an exclusive writer and immutable published objects from the destination owner. An emptiness check provides no distributed lock.
 

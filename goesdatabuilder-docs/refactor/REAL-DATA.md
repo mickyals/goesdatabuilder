@@ -234,7 +234,7 @@ Follow the [offline commands](runs/2026-12-30-index.md#commands) with the six pi
 
 ## Configured store checks
 
-Use a verified local generation, a new destination and the caller's [configured store](../../README.md#copy-a-published-generation-to-a-zarr-store). Use [the transfer checks](../../tests/test_store_publication.py) on the six controls. Keep all fault injection in disposable destinations. No driver installation or live S3 access is needed for the local checks.
+Use a verified local generation, a new destination and the caller's [configured store](../storage.md#copy-a-published-generation-to-a-zarr-store). Use [the transfer checks](../../tests/test_store_publication.py) on the six controls. Keep all fault injection in disposable destinations. No driver installation or live S3 access is needed for the local checks.
 
 1. Exercise interruption immediately before a real `LocalStore` chunk replacement. Check that the slot has no receipt. Restart and require all 32 fields to agree with the source, the exact chunk addresses to be present, and the old temporary objects to survive outside the generation. Reject unrelated objects and missing keys. Publish and reopen.
 2. Transfer to an empty prefix using ordinary Zarr Store operations. Compare the full key set with the original generation. Reopen using a separate read-only store, verify each group's membership, and select the exact G16-20240628-18 Toronto pair. Require index ranges, zero science chunks at open, two during computation, and no remote prefix scan during retrieval.

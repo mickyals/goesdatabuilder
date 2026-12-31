@@ -26,12 +26,24 @@ from goesdatabuilder import (
 from goesdatabuilder.__main__ import main
 from goesdatabuilder.zarr_store import build_time_series as writer
 from goesdatabuilder.zarr_store.encoding import check_shards, normalize_encoding, options
-from tests.reference import verified_source
+from tests.profile_compression import measure
+from tests.reference import DAYLIGHT, EVIDENCE, records, verified_source, verify_records
 from tests.test_publication_index import imagery
 from tests.test_queries import PAIR, POINT, reads
 
 
 class Options(unittest.TestCase):
+    def test_encoded_payload_counts_zero_flags_without_metadata(self):
+        verify_records()
+        rows = [row for row in records(EVIDENCE / "native-windows.csv") if row["case_id"] == DAYLIGHT]
+        encoding = normalize_encoding({"chunks": [1, 5, 7], "compressors": []})
+        for name, dtype in (("CMI_C13_raw", "int16"), ("DQF_C13_raw", "int8")):
+            raw = np.array([int(row[name]) for row in rows], dtype=dtype).reshape(5, 7)
+            if name.startswith("DQF"):
+                self.assertFalse(raw.any())
+            size, chunks, _, _ = measure(raw, encoding)
+            self.assertEqual((size, chunks), (raw.nbytes, 1))
+
     def test_invalid(self):
         for bands in ([], [0], [17], [True], [13, 13], "C13", [1.5]):
             with self.subTest(bands=bands), self.assertRaisesRegex(ValueError, "integer bands"):
@@ -105,7 +117,9 @@ class Options(unittest.TestCase):
                     load_recipe(path)
 
 
-@unittest.skipUnless(os.getenv("M01_SOURCE") and importlib.util.find_spec("yaml"), "Requires daylight source and YAML")
+@unittest.skipUnless(
+    os.getenv("GOES_TEST_SOURCE") and importlib.util.find_spec("yaml"), "Requires daylight source and YAML"
+)
 class SelectedBuild(unittest.TestCase):
     def test_recovery_publication_and_transfer(self):
         source, ref = verified_source()

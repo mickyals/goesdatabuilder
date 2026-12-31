@@ -27,20 +27,24 @@ from .publish_generation import Publication, _current
 from .write_scan import _rename_time
 
 
-def _select_pairs(ds: xr.Dataset, bands: Bands) -> xr.Dataset:
-    present = [name for name in NATIVE_FIELDS if name in ds]
+def _group_view(
+    raw: xr.Dataset,
+    selection: slice | np.ndarray = slice(None),
+    bands: Bands = None,
+    *,
+    decode_cf: bool = True,
+) -> xr.Dataset:
+    """Apply membership and band selection once, restoring packing types only when decoding."""
+    present = [name for name in NATIVE_FIELDS if name in raw]
     wanted = (
         fields_for(bands) if bands is not None else fields_for([int(n[-2:]) for n in present if n.startswith("CMI_")])
     )
     if missing := set(wanted) - set(present):
         raise ValueError(f"Requested bands absent from this build: {sorted(missing)}")
-    return ds.drop_vars(set(present) - set(wanted))
-
-
-def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None), bands: Bands = None) -> xr.Dataset:
-    """Restore CMI scalar types before xarray applies the scale and offset."""
-    selected = _select_pairs(raw, bands).isel(time=selection)
-    names = [name for name in NATIVE_FIELDS if name in raw and name.startswith("CMI_")]
+    selected = raw.drop_vars(set(present) - set(wanted)).isel(time=selection)
+    if not decode_cf:
+        return selected
+    names = [name for name in present if name.startswith("CMI_")]
     if "packing_dtypes" in raw.attrs:
         types = raw.attrs["packing_dtypes"]
         if not isinstance(types, dict) or types.keys() != set(names):
@@ -88,6 +92,13 @@ def open_prepared_groups(
     source_sha256 variable to recover that binding in the manifest. Pass
     chunks={} to use Dask with stored chunks, including the string metadata.
     Keep the candidate unchanged for the duration of the context.
+
+    Yields
+    ------
+    dict of str to xarray.Dataset
+        Eligible observations keyed by compatible group, including groups
+        with zero eligible times. Omit bands for all stored pairs. Use
+        decode_cf=False for packed codes and original fill declarations.
     """
     dest = Path(destination)
     if dest.is_symlink() or not (dest / "prepared.json").is_file():
@@ -108,11 +119,7 @@ def open_prepared_groups(
                 raise ValueError("Native revision order differs from the frozen plan")
             indices = [i for i, key in enumerate(members) if decisions[key]["status"] == "eligible"]
             selection = np.asarray(indices, dtype=np.intp)
-            views[group] = (
-                _decode_group(native, selection, bands)
-                if decode_cf
-                else _select_pairs(native, bands).isel(time=selection)
-            )
+            views[group] = _group_view(native, selection, bands, decode_cf=decode_cf)
         yield views
 
 
@@ -120,10 +127,18 @@ def open_prepared_groups(
 def open_published_groups(
     root: Publication, *, bands: Bands = None, chunks: dict | None = None, decode_cf: bool = True
 ) -> Iterator[tuple[Location, dict[str, xr.Dataset]]]:
-    """Yield the pinned generation Path or StorePath and its prepared xarray groups.
+    """Open all compatible groups from one published generation.
 
-    Use the directory for catalogue and provenance reads in the same context.
-    A later publication affects only new opens. Compute lazy results before exit.
+    Use bands to select pairs, chunks={} for stored Dask chunks and
+    decode_cf=False for packed codes. Indexed reads verify encoded objects
+    on demand. Keep any caller-supplied store open through computation.
+
+    Yields
+    ------
+    tuple
+        Pinned Path or StorePath and a mapping of group IDs to eligible
+        xarray datasets. Read provenance from the same generation and
+        compute lazy results inside the context.
     """
     dest, index = _current(root)
     if index is None:
@@ -146,9 +161,7 @@ def open_published_groups(
             ):
                 raise ValueError("Native revision order differs from the publication index")
             selection = np.asarray([i for i, v in positions if v[1]], dtype=np.intp)
-            groups[key] = (
-                _decode_group(ds, selection, bands) if decode_cf else _select_pairs(ds, bands).isel(time=selection)
-            )
+            groups[key] = _group_view(ds, selection, bands, decode_cf=decode_cf)
         yield dest, groups
 
 
@@ -183,7 +196,7 @@ def _combine(groups: dict[str, xr.Dataset], slot: str) -> xr.Dataset:
     for key, ds in groups.items():
         grid = ds.attrs["grid_id"]
         if grid_id(ds, ds) != grid or (parts and grid != parts[0].attrs["grid_id"]):
-            raise ValueError(f"Incompatible native geometry in {slot}. Inspect open_published_groups groups.")
+            raise ValueError(f"Incompatible native geometry in {slot}. Use open_published_groups to inspect each grid.")
         # Keep the coordinates that apply to this view. Per-group ancillary
         # metadata remains accessible through the pinned group_id(time).
         coords = ["observation_id", "source_sha256", "dataset_name", "time_bounds", "goes_imager_projection"]
@@ -287,7 +300,7 @@ def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, boun
                 if positions[-1] - positions[0] + 1 == len(rows)
                 else np.asarray(positions)
             )
-        ds = _decode_group(raw, selection, bands)
+        ds = _group_view(raw, selection, bands)
         if (
             ds.attrs["group_id"] != key
             or ds.attrs["grid_id"] != store.info["grid"]
@@ -346,6 +359,13 @@ def open_goes(
     orders fields, scan bounds, platform, observation, digest and group keys.
     Missing times stay absent. Resolve field definitions using the pinned
     generation and group_id at the selected time.
+
+    Raises
+    ------
+    ValueError
+        For invalid selections, incompatible grids or a generation mismatch.
+        Verification of a damaged indexed object can fail later, when a
+        selection is loaded or computed.
     """
     if orbital_slot not in VALID_ORBITAL_SLOTS:
         raise ValueError(f"Unknown orbital slot: {orbital_slot}")
@@ -366,7 +386,22 @@ def open_goes(
 
 @contextmanager
 def open_native_scan(path: str | Path, *, bands: Bands = None) -> Iterator[xr.Dataset]:
-    """Open one original as a one-time native view without applying preparation or orbit selection."""
+    """Open one original as a decoded native time series of length one.
+
+    Parameters
+    ----------
+    path : str or Path
+        Local full-disk NetCDF file. The reader computes its byte digest.
+    bands : list of int, optional
+        ABI bands to expose with their quality fields. Defaults to all 16.
+
+    Yields
+    ------
+    xarray.Dataset
+        Lazy fields on (time, y, x), scan bounds, projection and source
+        identity. No preparation or orbital selection is applied. Compute
+        any required data before leaving the context.
+    """
     with source_revision(Path(path)) as (digest, _), open_abi_netcdf(path) as raw:
         decoded, record = inspect_packed_scan(raw, source_sha256=digest)
         grid, group = _compatibility(raw, decoded)

@@ -49,6 +49,9 @@ desktop.ini
 
 # Project specific
 /output/goes/
+/output/catalog/
+/output/replica/
+/output/tutorial/
 *.zarr/
 logs/
 temp/

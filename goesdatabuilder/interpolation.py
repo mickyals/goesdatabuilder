@@ -154,12 +154,29 @@ def _quality(flags: xr.DataArray, active: xr.DataArray, declared: xr.DataArray) 
 
 
 def interpolate(window: xr.Dataset, band: int, weights: xr.Dataset) -> xr.Dataset:
-    """Apply bounded Delaunay weights to a decoded, time-indexed geographic window.
+    """Apply bounded Delaunay weights to a decoded native window.
 
-    Retain finite measurements with any declared flag. Every positive-weight
-    vertex must have both a measurement and a declared flag. The returned
-    quality summary is categorical and separate from the derivation status.
-    Results are lazy when the source is lazy. Compute before closing the reader.
+    Parameters
+    ----------
+    window : xarray.Dataset
+        Geographic selection with fields on (time, row, column).
+    band : int
+        Selected ABI band with its associated quality field.
+    weights : xarray.Dataset
+        Unmodified result of delaunay_weights for this source domain.
+
+    Returns
+    -------
+    xarray.Dataset
+        Measurement, derivation status, separate categorical quality and
+        source evidence. Compute lazy results before closing the reader.
+
+    Representation invariants
+    -------------------------
+    Only visible, positive-weight vertices contribute. Each must have a
+    finite measurement and a declared flag. Retain flagged measurements,
+    accumulate in float64 and never redistribute missing support. A direct
+    hit uses the original value. Only agreeing flags yield a unanimous code.
     """
     if (
         weights.attrs.get("method") != _METHOD

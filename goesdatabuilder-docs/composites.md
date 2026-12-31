@@ -233,7 +233,7 @@ bands_for("ash")                # [11, 13, 14, 15]
 bands_for("split_window")      # [13, 15]
 ```
 
-All lookup functions raise `KeyError` with a message listing available keys if the requested name is not found.
+An unknown key raises `KeyError`. Use the listing functions to inspect available keys.
 
 ### Human-Readable Printing
 
@@ -254,6 +254,8 @@ print_recipe("13")
 `print_recipe` auto-detects whether the argument is a band number, RGB composite, or difference product and formats the output accordingly.
 
 ## Integration with Plotting Module
+
+Use `bands_for("ash")` as the `bands` argument of `open_goes` if the collection contains those four bands. Follow the [native window example](plotting.md#plot-a-native-xarray-window) to select one scan. Keep all four channels aligned in time, row and column. For each band, inspect the corresponding DQF definition before choosing a mask. The recipe describes the display transform and leaves that quality decision to the analyst.
 
 The `composites` module pairs with `goesdatabuilder.plotting` for recipe-driven visualization. The composites module provides the "what" (which bands, what math, what ranges) while the plotting module provides the "how" (rendering, colormaps, map projections).
 

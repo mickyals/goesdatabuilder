@@ -29,18 +29,22 @@ def verified_source():
     manifest = records(DOCS / "goes16-point-checks.csv")
     row = next(r for r in manifest if r["case_id"] == DAYLIGHT)
     audit = next(r for r in records(EVIDENCE / "netcdf-audit.csv") if r["case_id"] == DAYLIGHT)
-    source = Path(os.environ["M01_SOURCE"])
+    source = Path(os.environ["GOES_TEST_SOURCE"])
     _verify_file(source, row, audit)
     return source, row
 
 
 def verified_inventory():
-    """Resolve all six pinned originals from the offline digest cache."""
+    """Resolve six pinned originals from a flat or digest-organised directory."""
     verify_records()
     audit = {r["case_id"]: r for r in records(EVIDENCE / "netcdf-audit.csv")}
+    directory = Path(os.environ["GOES_TEST_DATA"])
     inventory = {}
     for row in records(DOCS / "goes16-point-checks.csv"):
-        path = Path(os.environ["M02_CACHE"]) / row["file_sha256"] / Path(row["url"]).name
+        name = Path(row["url"]).name
+        path = directory / row["file_sha256"] / name
+        if not path.is_file():
+            path = directory / name
         _verify_file(path, row, audit[row["case_id"]])
         inventory[path] = row
     if len(inventory) != 6:

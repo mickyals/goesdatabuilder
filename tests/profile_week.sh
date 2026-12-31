@@ -9,7 +9,7 @@ fi
 output=$1
 python_bin=${PY:-python}
 manifest=goesdatabuilder-docs/refactor/intervals/g16-20240703-176.csv
-cache=${JULY_CACHE:-"$HOME/.cache/goesdatabuilder/m042/g16-20240703-176"}
+cache=${JULY_CACHE:?Set JULY_CACHE to the July input directory}
 export PROJ_NETWORK=OFF PYTHONDONTWRITEBYTECODE=1
 export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 export DASK_NUM_WORKERS=${DASK_NUM_WORKERS:-2}

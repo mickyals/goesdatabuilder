@@ -25,7 +25,7 @@ RUNS = DOCS / "runs"
 COUNTS = ["joint_observed_count", "cmi_missing_count", "dqf_missing_count", "dqf_undeclared_count"]
 
 
-@unittest.skipUnless(os.environ.get("M02_CACHE"), "Blocked: provide all six verified originals via M02_CACHE")
+@unittest.skipUnless(os.environ.get("GOES_TEST_DATA"), "Blocked: provide all six verified originals via GOES_TEST_DATA")
 class FullDisk(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -49,7 +49,7 @@ class FullDisk(unittest.TestCase):
             )
             selected = scans.isel(time=1)
             expected = self.sources[self.paths[3]]
-            selected.attrs["source_sha256"] = self.paths[2].parent.name
+            selected.attrs["source_sha256"] = self.sources[self.paths[2]]["file_sha256"]
             point = read_native_point(selected, 13, latitude=43.65, longitude=-79.38)
             self.assertEqual(point["time"], selected.time.values[()])
             self.assertEqual(point["observation_id"], expected["observation_id"])
@@ -95,11 +95,13 @@ class FullDisk(unittest.TestCase):
             self.assertEqual(_band_support(pixels.CMI_C15, flags), dict(zip(COUNTS, [0, 1, 0, 1], strict=True)))
             raw.band_id_C01.load().values[...] = 2
             with self.assertRaisesRegex(ValueError, "band ID"):
-                inspect_packed_scan(raw, source_sha256=self.paths[3].parent.name)
+                inspect_packed_scan(raw, source_sha256=self.sources[self.paths[3]]["file_sha256"])
             raw.band_id_C01.values[...] = 1
             raw.CMI_C01.attrs["ancillary_variables"] = "DQF_C01 DQF_C02"
             with self.assertRaisesRegex(ValueError, "own quality"):
-                inspect_packed_scan(raw, source_sha256=self.paths[3].parent.name, measure_full_disk=True)
+                inspect_packed_scan(
+                    raw, source_sha256=self.sources[self.paths[3]]["file_sha256"], measure_full_disk=True
+                )
 
     def test_reflective_fill_copy(self):
         """Inject a whole-disk loss in a private copy. This is no evidence about natural darkness."""
@@ -127,7 +129,7 @@ class FullDisk(unittest.TestCase):
             self.assertEqual(loaded.full_disk_selection(self.plan).status.tolist(), ["unresolved"] * 6)
 
     def test_full_disk(self):
-        catalog = GOESMetadataCatalog().scan_files(self.paths, measure_full_disk=True)
+        catalog = GOESMetadataCatalog().scan_files(self.paths, measure_full_disk=True, workers=2)
         self.assertEqual(len(catalog), 6, catalog.validation_errors)
         with tempfile.TemporaryDirectory() as scratch:
             catalog.to_csv(Path(scratch))
@@ -140,7 +142,7 @@ class FullDisk(unittest.TestCase):
             decisions = catalog.full_disk_selection(self.plan)
             pd.testing.assert_frame_equal(decisions, loaded.full_disk_selection(self.plan))
             self.assertEqual(decisions.status.tolist(), ["eligible"] * 6, decisions.to_string())
-            self.assertEqual(decisions.source_sha256.tolist(), [p.parent.name for p in self.paths])
+            self.assertEqual(decisions.source_sha256.tolist(), [row["file_sha256"] for row in self.sources.values()])
             self.check_measurements(catalog)
             self.check_measurements(loaded)
             self.check_changed_tables(loaded, Path(scratch))

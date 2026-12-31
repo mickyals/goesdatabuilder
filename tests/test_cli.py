@@ -92,7 +92,9 @@ class Recipe(unittest.TestCase):
         self.rejected("build", "without links")
         self.assertFalse((self.base / "generations").exists())
 
-    @unittest.skipUnless(os.name == "posix" and os.getenv("M01_SOURCE"), "Requires the daylight original on POSIX")
+    @unittest.skipUnless(
+        os.name == "posix" and os.getenv("GOES_TEST_SOURCE"), "Requires the daylight original on POSIX"
+    )
     def test_build_resume_publish(self):
         source, ref = verified_source()
         (self.base / "day.nc").symlink_to(source)
