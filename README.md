@@ -1,8 +1,10 @@
 # GOESDataBuilder
 
-Build a time series from GOES Advanced Baseline Imager (ABI) full-disk NetCDF files and read it with xarray. GOESDataBuilder keeps the satellite’s original grid, packed measurements, quality flags and observation times in Zarr. You can follow a pixel back to its source file or estimate a value at a geographic target.
+Build a Zarr time series from GOES Advanced Baseline Imager (ABI) full-disk NetCDF files. Keep the original grid, packed measurements, quality flags and observation times. Use xarray to read a region, follow a pixel through time or interpolate onto a grid you choose.
 
-**[Getting started with GOESDataBuilder](notebooks/01_native_goes.ipynb)** walks through three GOES-16 scans. It includes source links, a check against the original Toronto pixel, and maps of Toronto, the Atlantic and the full disk. Run the notebook with [tutorial_maps.py](notebooks/tutorial_maps.py) beside it.
+**[Try the notebook](notebooks/01_native_goes.ipynb)** to build a collection from three GOES-16 scans, check a Toronto pixel against the original and plot the Atlantic. It includes download links for the three files. Keep [tutorial_maps.py](notebooks/tutorial_maps.py) beside the notebook.
+
+**Upgrading from the geographic pipeline?** Start with the [migration guide](goesdatabuilder-docs/migration.md). The Python API, YAML format and stored grid have changed. Keep your existing store and build the native collection in a new directory.
 
 ## How it works
 
@@ -16,7 +18,7 @@ ABI-L2-MCMIPF NetCDF files
                 └── interpolate       → estimates on a requested local grid
 ```
 
-Each selected Cloud and Moisture Imagery (CMI) band travels with its own Data Quality Flag (DQF). A flag can survive a missing measurement. Missing hours remain absent. Interpolation is an explicit analysis step.
+Each Cloud and Moisture Imagery (CMI) band has its own Data Quality Flag (DQF). A pixel can have a flag even when its measurement is missing. A missing scan leaves a gap in time.
 
 ## Installation
 
@@ -35,13 +37,13 @@ Pass a [list of local files](goesdatabuilder-docs/storage.md#build-from-a-list) 
 
 ### Build from YAML
 
-Place the original NetCDF files in `data/scans/` or set `sources` in [configs/build.yaml](configs/build.yaml). Paths are relative to the recipe. The example builds all 16 band pairs under `output/goes/` and opens band 13. Choose the [bands, layout and codecs](goesdatabuilder-docs/configs/configuration.md) before starting.
+Place the original NetCDF files in `data/scans/` or set `sources` in [configs/build.yaml](configs/build.yaml). Paths are relative to the recipe. The example stores all 16 band pairs under `output/goes/` and opens band 13. Choose the [bands, layout and codecs](goesdatabuilder-docs/configs/configuration.md) before starting.
 
 ```bash
 python -m goesdatabuilder build configs/build.yaml
 ```
 
-Review `output/goes/generations/first/prepared.json` for eligibility and exclusions. Keep the originals available. Publication verifies the stored observations against those files before switching the local reader to the new generation.
+Check `output/goes/generations/first/prepared.json` for the decision on each scan and the reason for any exclusion. Keep the originals available. Publication checks the stored observations against them before making this collection current for new readers.
 
 ```bash
 python -m goesdatabuilder publish configs/build.yaml
@@ -49,21 +51,20 @@ python -m goesdatabuilder publish configs/build.yaml
 
 ## Read a time series
 
-This example uses GOES-East on 28 June 2024. Choose a slot, date and location covered by your files. Band 13 measures infrared brightness temperature in kelvin.
+Select the Atlantic box for the 18 UTC hour on 28 June 2024. The tutorial has one scan in that hour. If your files contain several, this example reads all of them. Choose a time and orbital slot covered by your files.
 
 ```python
 from goesdatabuilder import load_recipe, select_geographic
 
 recipe = load_recipe("configs/build.yaml")
-day = slice("2024-06-28", "2024-06-28")
-with recipe.open(orbital_slot="GOES-East", time=day) as east:
-    print(east.time.values)
-    point = select_geographic(east, latitude=43.65, longitude=-79.38)
-    if point.attrs["selection_status"] == "selected":
-        print(point[["CMI_C13", "DQF_C13"]].compute())
+hour = slice("2024-06-28T18", "2024-06-28T18")
+with recipe.open(orbital_slot="GOES-East", time=hour) as east:
+    atlantic = select_geographic(east, latitude=(0, 30), longitude=(-105, 0))
+    image = atlantic[["CMI_C13", "DQF_C13"]].compute()
+    print(image.time.values, image.sizes)
 ```
 
-The coordinates identify the selected native centre. Compare them with `query_latitude` and `query_longitude`. Compute lazy selections while the dataset is open.
+`CMI_C13` gives infrared brightness temperature in kelvin. `DQF_C13` holds the corresponding quality flags. The `in_region` mask identifies pixel centres inside the box. Compute lazy selections while the dataset is open. See [geographic analysis](goesdatabuilder-docs/analysis.md) for a single pixel, a regional mean and interpolation.
 
 ## Documentation
 

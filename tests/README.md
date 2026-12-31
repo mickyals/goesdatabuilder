@@ -9,7 +9,16 @@ python -m ruff check goesdatabuilder tests notebooks/tutorial_maps.py notebooks/
 python -m ruff format --check goesdatabuilder tests notebooks/tutorial_maps.py
 ```
 
-Without the optional originals, discovery runs offline controls and reports skipped tests. Record skips separately. Scientific acceptance requires the University of Toronto originals and independent checks. The test suite never downloads source files.
+The suite never downloads files. With no fixture paths set, discovery runs the offline checks and skips tests that need local data. A skipped test does not verify a build against the originals.
+
+## Check a specific example
+
+| Example | Test | Inputs |
+|---|---|---|
+| [Hourly and four-hourly sampling](../goesdatabuilder-docs/analysis.md#sample-by-utc-hour) | `python -m unittest -v tests.test_sampling.September.test_hourly_and_four_hourly` | Included September inventory. Checks 166 recorded timestamps against 176 expected hours without reading images. |
+| [June source pixel](../notebooks/01_native_goes.ipynb) | `python -m unittest -v tests.test_reference` | Set `GOES_TEST_SOURCE` to check the C13 measurement, flag and pixel address in the Toronto original. |
+| [Geographic and native temperatures](../goesdatabuilder-docs/migration.md#why-a-value-can-change) | `python -m unittest -v tests.test_historical_zarr.GeographicBaseline.test_geographic` | Set `GOES_TEST_SOURCE` and `GOES_TEST_LEGACY` to check the historical cell. Use the June source check above for the native pixel. |
+| [Atlantic window](../README.md#read-a-time-series) | `python -m tests.verify_regions` | Set `GOES_TEST_DATA` and `GOES_TEST_ROOT` for the [six-source publication](#six-source-publication). The check projects every source centre independently and compares the mask, C13 values and flags. |
 
 ## Local fixtures
 
@@ -20,11 +29,11 @@ Without the optional originals, discovery runs offline controls and reports skip
 | `GOES_TEST_ROOT` | Local root of a verified six-source indexed publication using the default representation. |
 | `GOES_TEST_SEPTEMBER` | Optional local publication for the [September gap trial](verify_interval.py), 8 September 21 UTC through 9 September 20 UTC. |
 | `GOES_TEST_SEPTEMBER_DATA` | Corresponding original cache with each file under its SHA-256 directory. |
-| `GOES_TEST_LEGACY` | Optional 3 × 3 Toronto geographic control from the historical build at `e803ccf`. |
+| `GOES_TEST_LEGACY` | Optional [historical 3 × 3 Toronto geographic store](test_historical_zarr.py) for the same June scan, with the `GOES-East` group and bands 13 and 15. |
 
-Use the URL column of the manifest to obtain files. Preserve their names. The fixture loader verifies manifest integrity, sizes and file digests. Historical experiment logs retain the variable names used at the recorded revision.
+Use the URL column of the manifest to obtain the original University of Toronto files. Preserve their names. The fixture loader verifies manifest integrity, sizes and file digests.
 
-Run `python -m unittest -v tests.test_sampling` for the September inventory. With both September variables set, the second test reopens the 14-scan trial, checks scheduling without imagery reads and compares the selected Atlantic C13 pair with the digest-verified 08:05 original. It leaves the publication unchanged.
+Run `python -m unittest -v tests.test_sampling` with both September variables set to include the 14-scan publication. The extra test checks the schedule before reading imagery and compares the selected Atlantic C13 pair with the digest-verified 08:05 original.
 
 ## Six-source publication
 
