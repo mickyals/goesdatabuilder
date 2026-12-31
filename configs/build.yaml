@@ -1,0 +1,10 @@
+# Paths are relative to this file. Use a new generation for a changed inventory.
+root: ../output/goes
+generation: first
+sources: ../data/scans
+
+# To record known gaps, replace the sources line above with a mapping like this.
+# sources:
+#   scan-1: ../data/scans/first.nc
+#   missing-hour: null
+#   scan-2: ../data/scans/second.nc

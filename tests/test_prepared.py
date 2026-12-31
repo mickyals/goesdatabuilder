@@ -11,7 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
+import xarray as xr
 from xarray.backends.netCDF4_ import NetCDF4ArrayWrapper
 from zarr.core.sync import sync
 from zarr.storage import MemoryStore
@@ -20,12 +22,14 @@ from goesdatabuilder import (
     GOESMetadataCatalog,
     build_time_series,
     copy_generation,
+    open_abi_netcdf,
     open_goes,
     open_prepared_groups,
     open_published_groups,
     publish_generation,
 )
 from goesdatabuilder.zarr_store import build_time_series as series_writer
+from goesdatabuilder.zarr_store.open_time_series import _decode_group
 from tests.reference import DAYLIGHT, verified_source
 from tests.verify_prepared import expected_membership, reference_counts
 
@@ -78,10 +82,44 @@ class Prepared(unittest.TestCase):
             with open_prepared_groups(self.root, chunks={}) as groups:
                 ds = groups[self.group]
                 self.assertIsNotNone(ds.CMI_C13.chunks)
+                self.assertEqual(ds.CMI_C13.dtype, np.float32)
+                self.assertEqual(ds.CMI_C13[0, 638, 2545].compute().item(), float(self.row["CMI_C13_K"]))
                 self.assertEqual(ds.source_sha256.values.tolist(), [self.digest])
                 self.assertEqual(ds.CMI_C13.shape, (1, 5424, 5424))
                 self.assertEqual(ds.DQF_C15[0, 681, 4502].values.item(), 3)
                 self.assertTrue(pd.isna(ds.CMI_C15[0, 681, 4502].values.item()))
+
+    def test_typed_packing_and_legacy_identity(self):
+        # The same numeric scale and offset can originate in float32 or float64.
+        with open_abi_netcdf(self.source) as source, open_prepared_groups(self.root, decode_cf=False) as groups:
+            raw = groups[self.group]
+            self.assertEqual(raw.CMI_C13.dtype, np.int16)
+            keys = ("scale_factor", "add_offset")
+            types = raw.attrs["packing_dtypes"]
+            self.assertEqual(len(types), 16)
+            for name, declarations in types.items():
+                self.assertEqual(declarations, {k: source[name].attrs[k].dtype.str for k in keys})
+            for k in keys:
+                source.CMI_C13.attrs[k] = np.float64(source.CMI_C13.attrs[k])
+            original = xr.decode_cf(source)
+            _, different = series_writer._compatibility(source, original)
+            expected = original.CMI_C13[638, 2545].item()
+            self.assertNotEqual(different, self.group)
+            self.assertNotEqual(expected, float(self.row["CMI_C13_K"]))
+            with patch.dict(types["CMI_C13"], dict.fromkeys(keys, "<f8")):
+                typed = _decode_group(raw)
+                self.assertEqual(typed.CMI_C13.dtype, np.float64)
+                self.assertEqual(typed.CMI_C14.dtype, np.float32)
+                self.assertEqual(typed.CMI_C13[0, 638, 2545].item(), expected)
+            with patch.dict(types["CMI_C13"], {"scale_factor": "<i2"}):
+                with self.assertRaisesRegex(ValueError, "Packing type"):
+                    _decode_group(raw)
+            del raw.attrs["packing_dtypes"]
+            self.assertEqual(_decode_group(raw).CMI_C13.dtype, np.float32)
+            raw.attrs["group_id"] = different
+            fallback = _decode_group(raw)
+            self.assertEqual(fallback.CMI_C13.dtype, np.float64)
+            self.assertEqual(fallback.CMI_C13[0, 638, 2545].item(), expected)
 
     def test_single_header_read(self):
         reads = Counter()
@@ -215,6 +253,7 @@ class Prepared(unittest.TestCase):
             with open_published_groups(root) as (pinned, groups):
                 self.assertEqual(pinned, dest)
                 self.assertEqual(groups[self.group].source_sha256.values.tolist(), [self.digest])
+                self.assertEqual(groups[self.group].CMI_C13.dtype, np.float32)
             with MemoryStore() as store:
                 with restored(dest / "index.bin"):
                     with (dest / "index.bin").open("r+b") as index:
@@ -225,6 +264,10 @@ class Prepared(unittest.TestCase):
                         copy_generation(root, store)
                     self.assertTrue(sync(store.is_empty("")))
                 self.assertIs(copy_generation(root, store).store, store)
-                with open_goes(store, orbital_slot="GOES-East") as ds:
+                with (
+                    patch("goesdatabuilder.zarr_store.open_time_series._compatibility", side_effect=AssertionError),
+                    open_goes(store, orbital_slot="GOES-East") as ds,
+                ):
                     self.assertEqual(ds.source_sha256.values.tolist(), [self.digest])
+                    self.assertEqual(ds.CMI_C13[0, 638, 2545].compute().item(), float(self.row["CMI_C13_K"]))
                     self.assertEqual(ds.DQF_C13[0, 638, 2545].compute().item(), 0)

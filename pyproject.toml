@@ -53,6 +53,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+yaml = ["PyYAML>=6"]
 dev = [
     "ruff"
 ]

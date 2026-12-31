@@ -74,6 +74,8 @@ Use C13 and the inclusive latitude range 43.60°–43.70° N and longitude range
 
 Use float32 multiplication followed by float32 addition for source temperatures. Accumulate the equal-pixel mean in float64. Compare the aggregate within 0.000001 K against the recorded float64 reference after matching the keys and decoded float32 inputs. This example uses no area weighting. The daylight mean is 262.459511 K. Including its border gives 261.729681 K.
 
+For the [source precision check](GOES-refactor-framework.md#source-precision-in-time-series-readers), compare the C13 support, flags and individual decoded values through the published orbital view against all six originals. Check each equal-pixel mean and point departure against the independent references. Exercise a newly built candidate, its publication and its configured Store copy separately. Use the [earlier publication](runs/2026-12-30-index.md) to test the branch without type declarations. Vary only the C13 packing scalar types in memory to test that identical numeric values cannot justify a float32 conversion. Preserve all existing stores.
+
 ### 3. Real contributors and controlled weights
 
 DQF-01 takes the daylight C01 triplet `mixed_1, mixed_2, mixed_3` from the control file in order. The original flags are (0, 0, 2). Chosen weights (0.25, 0.25, 0.50) yield an integer mean of 1. A categorical rule that explicitly classifies mixed support gives 5. Use `unanimous_3` instead of the third pixel to obtain all zeros. Document the policy being checked. DQF-02 independently tests the actual target, triangulation, dispatcher and output. The controlled weights establish no frequency in production.
@@ -236,6 +238,12 @@ Use a verified local generation, a new destination and the caller's [configured 
 2. Transfer to an empty prefix using ordinary Zarr Store operations. Compare the full key set with the original generation. Reopen using a separate read-only store, verify each group's membership, and select the exact G16-20240628-18 Toronto pair. Require index ranges, zero science chunks at open, two during computation, and no remote prefix scan during retrieval.
 3. Reject occupied and read-only destinations. Simulate a bad readback and a lost response after a data write. Require no seal and no readable publication in either failed prefix. Retain the partial objects. Test a truncated index and missing or damaged delayed chunks separately. Keep earlier published data unchanged.
 4. On an authorised S3-compatible service repeat the positive transfer and reader checks with that service's store. Confirm single-writer ownership, post-copy immutability, listing and range semantics, response-loss handling and a separately reopened reader. Record successful and retried operations, transferred bytes and time through readback and the final seal. No local test can establish those service guarantees.
+
+## YAML construction checks
+
+Use the [checked-in recipe](../../configs/build.yaml) in a separate directory with the verified G16-20240628-18 source under `data/scans`. Check the original ID and digest, 32 native fields, one slot, the prepared decision and absence of a reader switch until publication. Then check the published Toronto pair against the [source controls](goes16-point-checks.csv).
+
+In a second recipe, use two labels for the same file and one explicit control gap. Keep all three labels, write one slot and require zero slot rewrites on replay. Remove just the gap before publication and require refusal. Restore it, publish, and reject a subsequent build at the sealed destination. Independently check duplicate keys, blank paths, unknown settings, invalid generation names, relative paths, reused basenames and an unavailable optional dependency. See the [commands and results](runs/2026-12-30-yaml.md).
 
 ## Local native throughput
 

@@ -1,10 +1,38 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M04.2 configured Zarr stores · performance deferred**
+**30 December 2026 · Source precision and paired support · performance deferred**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**Revision.** On `refactor/native-goes-zarr`, use `git log -1 -- goesdatabuilder-docs/refactor/runs/2026-12-30-precision.csv` to locate the handoff commit. Its parent is `d0ea71462b31c54c5df5c9204b8bfaba74de4492`. The [run record](runs/2026-12-30-precision.md#reproduction) identifies the tested code by digest. Check the live HEAD and working tree before continuing.
+
+**Construction.** [configs/build.yaml](../../configs/build.yaml) accepts only `root`, `generation` and `sources`. The [YAML commands](../../README.md#build-from-yaml) build or resume a local candidate, then verify and publish separately. The [archived default was rejected](runs/2026-12-30-precision.md#legacy-yaml-check). Use the [migration table](../migration.md#migrating-a-legacy-yaml-file) to distinguish retired options from functionality available in Python. A caller can [copy a verified generation](../../README.md#copy-a-published-generation-to-a-zarr-store) to an empty prefix on a configured Zarr store and open it there. Live S3 checks remain with the colleague supplying the store.
+
+**Reading.** The [precision decision](GOES-refactor-framework.md#source-precision-in-time-series-readers) restores the source scale and offset types before decoding. Earlier groups use the float32 interpretation only when it reproduces the original group identifier. An unmatched group retains the previous decoding. The [run record](runs/2026-12-30-precision.md#reader-and-storage-checks) details the additional metadata reads for older groups.
+
+**Results.** [STAT-01 and PAIR-01 passed](runs/2026-12-30-precision.md#results) on the verified controls. All 98 selected C13 pixels and six reference means matched. The daylight paired difference used only column 4501 and retained the separate measurements and flags at 4502. All 74 tests passed across seven batches without skips after [correcting the store test](runs/2026-12-30-precision.md#reproduction) to distinguish band metadata from imagery. The [ledger](runs/2026-12-30-precision.csv) now has 20 passes and six unrun cases. The earlier failure remains in the YAML record.
+
+**Next discussion.** Start with the [historical quality control](runs/2026-12-30-precision.md#historical-quality-control). On G16-20240628-18, C01 flags (0, 0, 2) under controlled weights (¼, ¼, ½) produced code 1 in the retired classifier. Its documented mixed category was 5. The [current geometry function](../../goesdatabuilder/interpolation.py) returns contributors and weights. The researcher has yet to choose a derived flag and contributor policy. DQF-01, DQF-02, GRID-01 and EQUIV-01 remain open.
+
+**Data and timing.** Use the [existing Python environment and six verified sources](runs/2026-12-30-stores.md#environment-and-commands). Preserve the read-only publication, cached originals and interrupted pilot. Leave RATE and DRIFT until near the end of the refactor, with all [176 July hours](runs/2026-12-30-intervals.md#offline-checks). The separate September series has 166 scans and ten missing hours. Only a [24-hour subset](runs/2026-12-30-intervals.md#what-a-gap-looks-like) was built and published.
+
+### Suggested next chat prompt
+
+> Read AGENTS.md and the current handoff in goesdatabuilder-docs/refactor/PLAN.md first. Check the live branch, HEAD and working tree. Start with review and discussion only. Follow the research commandments, engineering principles, framework, real-data protocol and latest precision ledger. Review the YAML migration table against the old callers at e803ccf and the current CLI. Identify any important construction use case still missing. Keep storage, retrieval and optional interpolation separate.
+>
+> Trace the G16-20240628-18 C01 mixed and unanimous controls from the original through native Zarr to explicit Delaunay contributors. Separate controlled weights from actual geometry. Compare policies for direct hits, zero weights, missing or invalid measurements, mixed categories and outside-hull targets. Explain what would distinguish NetCDF and Zarr equivalence from mere agreement in array shape. Recommend a small next step, its tests and the decisions I need to make before implementation. Preserve the checkout, jobs, sources and publications. Leave performance and S3 trials deferred. Do not edit, install, download, commit or push during review.
+
+## Previous handoff · YAML construction
+
+**Construction.** Working changes from `d0ea71462b31c54c5df5c9204b8bfaba74de4492` on `refactor/native-goes-zarr`. Use [configs/build.yaml](../../configs/build.yaml) and the [two commands](../../README.md#build-from-yaml) with optional PyYAML. The researcher chose a local build that prepares and a separate explicit publication. The [real scan trial](runs/2026-12-30-yaml.md#commands-and-results) used the G16-20240628-18 original. Both input forms worked. The packaged CLI built the unmodified example in private scratch. Six CLI checks and 22 regression tests passed.
+
+**Open analysis finding.** The [direct mean of the decoded orbital view](runs/2026-12-30-yaml.md#reader-review) exceeded the STAT-01 tolerance in all six windows, despite exact address agreement and individual temperatures within one source ULP. Review source-precision decoding before adopting derived statistics. The [updated ledger](runs/2026-12-30-yaml.csv) records 18 passes, one failed comparison and seven unrun cases. No interpolation or flag policy changed.
+
+**Next work.** Keep RATE and DRIFT deferred until near the end of the refactor. Use all 176 expected July hours then. Keep live S3 checks with the colleague supplying the configured store. Consult the researcher before changing the decoder or choosing a derived quality rule.
+
+## Previous handoff · M04.2
 
 **Configured stores.** Working changes from `c42d9454db3c6ff61120726ba82f7f31d52203d6` on `refactor/native-goes-zarr`. The researcher chose [local verification followed by a copy to a new immutable prefix](GOES-refactor-framework.md#zarr-store-compatibility). Use [copy_generation](../../README.md#copy-a-published-generation-to-a-zarr-store) with the caller's configured Store or StorePath. Open that prefix directly. No cloud driver or service configuration was added. The colleague supplying S3 will carry out the live backend checks.
 

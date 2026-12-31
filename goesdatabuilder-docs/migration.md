@@ -8,13 +8,30 @@ The interfaces changed after commit `e803ccf`. Scientific processing now uses ex
 |---|---|---|
 | Open one original file with packing intact | `open_abi_netcdf` | [ABI NetCDF](../goesdatabuilder/abi_netcdf.py) |
 | Discover paths or inspect source evidence | `discover_goes_files`, `inspect_packed_scan`, `inspect_decoded_scan`, `GOESMetadataCatalog` | [Observation catalogue](../goesdatabuilder/observation_catalog.py) |
+| Build and publish from [a YAML recipe](../configs/build.yaml) | `python -m goesdatabuilder build configs/build.yaml`, then `python -m goesdatabuilder publish configs/build.yaml` | [YAML commands](../README.md#build-from-yaml) |
 | Write a single native scan for inspection | `write_native_scan` | [Write a scan](../goesdatabuilder/zarr_store/write_scan.py) |
 | Assign revisions, write or resume, and optionally prepare | `plan_time_series`, `build_time_series` | [Build a time series](../goesdatabuilder/zarr_store/build_time_series.py) |
 | Compare a complete generation to its sources and publish locally | `publish_generation` | [Publish a generation](../goesdatabuilder/zarr_store/publish_generation.py) |
+| Copy a verified generation to a fresh prefix on a configured Zarr store | `copy_generation` | [Copy a generation](../goesdatabuilder/zarr_store/copy_generation.py) |
 | Open a slot or inspect the underlying groups | `open_goes`, `open_prepared_groups`, `open_published_groups` | [Open a time series](../goesdatabuilder/zarr_store/open_time_series.py) |
 | Select a point or region | `select_geographic`, `read_native_point` for a single-scan record | [Geographic selection](../goesdatabuilder/geographic_selection.py) |
 | Calculate contributors for an explicit target | `interpolation.delaunay_weights` | [Interpolation](../goesdatabuilder/interpolation.py) |
 | Look up recipes and display fields | `composites`, `plotting` | [Recipes](composites.md) and [plots](plotting.md) |
+
+## Migrating a legacy YAML file
+
+The [current recipe](../configs/build.yaml) accepts exactly `root`, `generation` and `sources`. Start from that file and choose a fresh local publication root. The [CLI](../goesdatabuilder/__main__.py) rejects the old sections before building. Translating only the paths changes the product if the old job regridded observations.
+
+| Legacy setting at `e803ccf` | How to handle it now |
+|---|---|
+| `data_access.file_source`, `recursive`, `catalog` | Set `sources` to a directory to include every `.nc` recursively, even beside an exported catalogue. For an exact subset, use a label-to-path mapping with literal `null` for known gaps. In Python, [discover_goes_files](../goesdatabuilder/observation_catalog.py) also accepts catalogues and file lists. Check the inventory before building. |
+| `pipeline.output_path`, `store.path`, checkpoints | `root` contains named generations and the local publication pointer. Rerun `build` with the same inventory to resume an unfinished generation. Use `publish` separately. Old append checkpoints cannot resume this build. |
+| `store.type`, `storage_options`, `store.zarr` | The recipe builds locally with the native writer's layout. For a second destination, [copy the verified generation](../README.md#copy-a-published-generation-to-a-zarr-store) to a fresh prefix on a caller-configured Zarr Store or StorePath in Python. YAML has no backend, chunk, shard or codec settings. |
+| `goes.bands`, `orbital_slots`, band and global metadata | Native storage preserves all 16 CMI/DQF pairs and their source definitions. Choose an orbital slot through `open_goes` and select fields with xarray. There is no YAML metadata override. |
+| `regridding.target`, reference band and cached weights | Native construction retains the full disk. Use `select_geographic` for source centres. [delaunay_weights](../goesdatabuilder/interpolation.py) returns contributors and weights for an explicit local target. The old geographic writer and its quality classifier are retired. |
+| Sampling, workers, retries, logging, layered defaults and environment overrides | The recipe exposes none of these controls. A missing file stops a build. The [CLI tests](../tests/test_cli.py) distinguish an unreadable inventory from a declared gap. |
+
+For G16-20240628-18 at Toronto, the [historical geographic product](refactor/runs/2026-12-30-consolidation.md#historical-and-native-reads) has C13 **264.474030 K** at the requested target. The [native reader](refactor/runs/2026-12-30-precision.md#why-the-previous-reader-missed-the-means) returns **265.437958 K** at source pixel (638, 2545). Both flags are 0. The two values describe different locations and processing.
 
 ## Interpret the names in a result
 

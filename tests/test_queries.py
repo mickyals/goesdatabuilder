@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,11 +13,11 @@ import numpy as np
 import xarray as xr
 import zarr.storage._local as local
 
-from goesdatabuilder import geographic_selection, open_goes, read_native_point, select_geographic
+from goesdatabuilder import geographic_selection, open_goes, open_published_groups, read_native_point, select_geographic
 from goesdatabuilder.abi_netcdf import NATIVE_FIELDS
 from goesdatabuilder.zarr_store import publication_index
 from goesdatabuilder.zarr_store.open_time_series import _orbital_view
-from tests.reference import EVIDENCE, records, verified_inventory
+from tests.reference import DAYLIGHT, EVIDENCE, records, verified_inventory
 
 POINT = {"latitude": 43.65, "longitude": -79.38}
 BOX = {"latitude": (43.60, 43.70), "longitude": (-79.45, -79.30)}
@@ -159,7 +159,7 @@ class Queries(unittest.TestCase):
         self.assertEqual(round(sample.longitude.item(), 8), float(ref["centre_lon_deg"]))
         self.assertEqual(sample.DQF_C13.item(), int(ref["DQF_C13_raw"]))
         temp = np.float32(ref["CMI_C13_K"])
-        self.assertLessEqual(abs(sample.CMI_C13.item() - float(temp)), np.spacing(temp))
+        self.assertEqual(sample.CMI_C13.item(), float(temp))
         if ref["case_id"] == "G16-20170228-00":
             self.assertEqual(sample.DQF_C13.item(), source.DQF_C13[638, 2545].item())
             self.assertNotEqual(sample.CMI_C13.item(), source.CMI_C13[638, 2545].item())
@@ -181,10 +181,18 @@ class Queries(unittest.TestCase):
             raw = source[field][i : max(ys) + 1, j : max(xs) + 1].values
             result = sample[field].values
             np.testing.assert_array_equal(np.isnan(result), ~mask | np.isnan(raw))
-            if field == "DQF_C13":
-                np.testing.assert_array_equal(result[mask], raw[mask])
-            else:
-                self.assertTrue(np.all(np.abs(result[mask] - raw[mask]) <= np.spacing(raw[mask])))
+            np.testing.assert_array_equal(result[mask], raw[mask])
+        # STAT-01. Match the entire support and decode before accumulating.
+        check = next(r for r in records(EVIDENCE / "source-checks.csv") if r["case_id"] == ref["case_id"])
+        self.assertEqual(sample.CMI_C13.dtype, np.float32)
+        self.assertEqual(sample.CMI_C13.count().item(), int(check["in_box_count"]))
+        self.assertTrue((sample.DQF_C13.values[mask] == 0).all())
+        mean = sample.CMI_C13.mean(dtype="float64", keep_attrs=True)
+        self.assertEqual(mean.attrs["units"], "K")
+        self.assertAlmostEqual(mean.item(), float(check["box_C13_equal_pixel_mean_K"]), delta=1e-6)
+        point = sample.CMI_C13.sel(row=int(ref["row_0"]), column=int(ref["column_0"]))
+        departure = float(check["point_C13_K"]) - float(check["box_C13_equal_pixel_mean_K"])
+        self.assertAlmostEqual((point - mean).item(), departure, delta=1e-6)
         for r in window:
             y, x = int(r["row_0"]) - i, int(r["column_0"]) - j
             if 0 <= y < mask.shape[0] and 0 <= x < mask.shape[1]:
@@ -250,6 +258,27 @@ class Queries(unittest.TestCase):
             )
             self.assertTrue(np.isfinite(actual.CMI_C13.values.item()))
 
+    def test_paired_difference(self):
+        # PAIR-01. Missing C15 at the second column must not erase its C13 or DQF.
+        ref = next(r for _, r in self.by_slot["GOES-East"] if r["case_id"] == DAYLIGHT)
+        scan = self.day.isel(time=self.day.source_sha256.values.tolist().index(ref["file_sha256"]))
+        fields = [*PAIR, "CMI_C15", "DQF_C15"]
+        pair = scan[fields].isel(y=681, x=[4501, 4502]).compute()
+        controls = [r for r in records(EVIDENCE / "control-pixels.csv") if r["check"].startswith("paired_")]
+        for band in ("13", "15"):
+            rows = [r for r in controls if r["channel"] == band]
+            self.assertEqual([int(r["column_0"]) for r in rows], [4501, 4502])
+            values = [float(r["decoded_CMI"] or "nan") for r in rows]
+            np.testing.assert_array_equal(pair[f"CMI_C{band}"], values)
+            np.testing.assert_array_equal(pair[f"DQF_C{band}"], [int(r["native_signed_DQF"]) for r in rows])
+        difference = pair.CMI_C13 - pair.CMI_C15
+        self.assertEqual(difference.count().item(), 1)
+        self.assertEqual(difference.mean().item(), 5.65289306640625)
+        self.assertEqual((pair.CMI_C13.mean() - pair.CMI_C15.mean()).item(), 4.4545440673828125)
+        point = scan[fields].isel(y=638, x=2545).compute()
+        self.assertEqual((point.DQF_C13.item(), point.DQF_C15.item()), (0, 0))
+        self.assertEqual((point.CMI_C13 - point.CMI_C15).item(), 5.21868896484375)
+
     def test_explicit_target(self):
         from goesdatabuilder.interpolation import delaunay_weights
 
@@ -268,11 +297,8 @@ class Queries(unittest.TestCase):
         self.assertTrue(np.all(contributors.DQF_C13.compute().values == 0))
 
     def test_group_order_and_definitions(self):
-        with ExitStack() as stack:
-            groups = {}
-            for key in reversed(self.plan["groups"]):
-                path = self.generation / "groups" / f"{key}.zarr"
-                groups[key] = stack.enter_context(xr.open_zarr(path, consolidated=False, chunks={}))
+        with open_published_groups(os.environ["M03_ROOT"], chunks={}) as (_, published):
+            groups = {key: published[key] for key in reversed(self.plan["groups"])}
             reverse = _orbital_view(groups, "GOES-East")
             xr.testing.assert_identical(
                 select_geographic(reverse, **POINT)[PAIR].assign_attrs(generation=self.east.attrs["generation"]),

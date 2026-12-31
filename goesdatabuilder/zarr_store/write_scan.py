@@ -12,14 +12,15 @@ from goesdatabuilder.abi_netcdf import CF_LINKS, NATIVE_FIELDS, open_abi_netcdf,
 from goesdatabuilder.observation_catalog import inspect_packed_scan
 
 
-def _rename_time(attrs: dict) -> dict:
-    """Update CF references without editing free text or other variable names."""
+def _rename_time(attrs: dict, *, reverse: bool = False) -> dict:
+    """Translate CF references between the original scan and time series."""
+    old, new = ("time", "t") if reverse else ("t", "time")
     result = attrs.copy()
     for key in CF_LINKS:
         if key in attrs:
-            result[key] = " ".join("time" if ref == "t" else ref for ref in attrs[key].split())
+            result[key] = " ".join(new if ref == old else ref for ref in attrs[key].split())
     if "cell_methods" in attrs:
-        result["cell_methods"] = re.sub(r"\bt(?=\s*:)", "time", attrs["cell_methods"])
+        result["cell_methods"] = re.sub(rf"\b{old}(?=\s*:)", new, attrs["cell_methods"])
     return result
 
 

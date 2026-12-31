@@ -14,6 +14,7 @@ from zarr.core.sync import sync
 from zarr.storage import FsspecStore, MemoryStore, StorePath
 
 from goesdatabuilder import copy_generation, open_goes, open_published_groups, select_geographic
+from goesdatabuilder.abi_netcdf import NATIVE_FIELDS
 from goesdatabuilder.zarr_store.copy_generation import _transfer
 from tests.reference import DAYLIGHT, verified_inventory
 from tests.test_queries import PAIR, POINT
@@ -98,6 +99,10 @@ class StorePublication(unittest.TestCase):
             requests.append((key, byte_range))
             return await get(key, prototype, byte_range)
 
+        def science_chunks():
+            # band_id_C13 and band_wavelength_C13 are metadata for the legacy type check.
+            return [k for k, _ in requests if "/c/" in k and k.rpartition("/c/")[0].rsplit("/", 1)[-1] in NATIVE_FIELDS]
+
         hour = slice("2024-06-28T18", "2024-06-28T18")
         with (
             patch.object(self.reader, "get", track),
@@ -105,16 +110,16 @@ class StorePublication(unittest.TestCase):
             open_goes(self.view, orbital_slot="GOES-East", time=hour) as ds,
         ):
             self.assertEqual(ds.source_sha256.values.tolist(), [self.ref["file_sha256"]])
-            self.assertFalse(any("_C" in k and "/c/" in k for k, _ in requests))
+            self.assertEqual(science_chunks(), [])
             point = select_geographic(ds[PAIR], **POINT)
             result = point.compute()
-            self.assertAlmostEqual(result.CMI_C13.item(), float(self.ref["CMI_C13_K"]), places=4)
+            self.assertEqual(result.CMI_C13.item(), float(self.ref["CMI_C13_K"]))
             self.assertEqual(result.DQF_C13.item(), 0)
             parts = [r for k, r in requests if k.endswith("/index.bin")]
             self.assertTrue(parts and all(isinstance(r, RangeByteRequest) for r in parts))
             self.assertLess(sum(r.end - r.start for r in parts), (self.dest / "index.bin").stat().st_size)
-            chunks = [k for k, _ in requests if "_C" in k and "/c/" in k]
-            self.assertEqual(len(chunks), 2)
+            chunks = science_chunks()
+            self.assertCountEqual([k.rpartition("/c/")[0].rsplit("/", 1)[-1] for k in chunks], PAIR)
             key = next(k for k in chunks if "/DQF_C13/" in k)
             original = sync(get(key, default_buffer_prototype()))
             try:

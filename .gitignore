@@ -48,6 +48,7 @@ Thumbs.db
 desktop.ini
 
 # Project specific
+/output/goes/
 *.zarr/
 logs/
 temp/

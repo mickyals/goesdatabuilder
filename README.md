@@ -10,6 +10,41 @@ Use Python 3.12 or later. Build and verify on a local POSIX filesystem. You can 
 python -m pip install .
 ```
 
+## Build from YAML
+
+Install the optional PyYAML extra with `python -m pip install '.[yaml]'`. Edit [configs/build.yaml](configs/build.yaml) to point to your local NetCDF directory. Paths are relative to the YAML file. For an older pipeline configuration, see [Migrating a legacy YAML file](goesdatabuilder-docs/migration.md#migrating-a-legacy-yaml-file).
+
+```yaml
+root: ../output/goes
+generation: first
+sources: ../data/scans
+```
+
+From the checkout root, build the native Zarr groups and prepare the time series. Repeat the same command to resume an interrupted candidate.
+
+```bash
+python -m goesdatabuilder build configs/build.yaml
+```
+
+The candidate is in `output/goes/generations/first`. To independently verify it against the originals and switch the local publication, run
+
+```bash
+python -m goesdatabuilder publish configs/build.yaml
+```
+
+Use `root = "output/goes"` in the [xarray examples](#select-a-native-region-through-time). Keep source files available through publication. A changed inventory requires a new generation name. For object storage, [pass your configured Zarr store](#copy-a-published-generation-to-a-zarr-store) to `copy_generation` in Python.
+
+A directory includes every `.nc` file recursively, labelled by its relative path. The YAML command ignores catalogue CSVs and infers no missing hours. To identify expected observations and gaps explicitly, replace the `sources` line with a mapping.
+
+```yaml
+sources:
+  scan-1: ../data/scans/first.nc
+  missing-hour: null
+  scan-2: ../data/scans/second.nc
+```
+
+Use literal `null` only for a known gap. Blank values, duplicate labels and missing files stop the command. Quote labels that look like dates, numbers or booleans. Each distinct source revision occupies one slot, ordered by the observation time stored in the file.
+
 ## Select a native region through time
 
 Start with a [published root](#publish-a-local-collection). This example uses the [six verified scans](goesdatabuilder-docs/refactor/goes16-point-checks.csv). Supply an inclusive UTC time slice when opening an indexed publication to limit the groups, coordinates and lazy arrays constructed for the query. Omit it to open the complete timeline and use ordinary xarray selections such as `east.sel(time="2024-06")`.
@@ -33,6 +68,14 @@ The three June scans are at approximately 04:05, 18:05 and 19:05 UTC on 28 June.
 - **Indices** retain zero-based source labels. In this example `.isel(row=0, column=0)` selects native (443, 2322), which lies outside the requested bounds. Measurements and flags there are masked in the view. Inside the region, missing CMI retains its own DQF.
 - **Points** use the nearest centre on each scan axis. Compare `query_latitude` and `query_longitude` with the returned centre. Check `selection_status` for an exact tie, a request beyond the limb, a centre outside coverage or an empty box.
 - **Definitions** can change with time. The 2018 and 2024 C13 quality vocabularies differ. A selected time carries its `platform_id`, `observation_id`, `source_sha256` and `group_id`. For original definitions, open the corresponding group in the pinned generation.
+
+### Measurement precision
+
+`open_goes` and the decoded prepared and published group readers restore the original CMI scale and offset types before xarray decodes the packed measurements. For a mean over a selected window, use `volume.CMI_C13.mean(("row", "column"), dtype="float64", keep_attrs=True)` to accumulate the already decoded temperatures in float64. The geographic mask excludes cells outside the window. Specify the support and weighting appropriate to your analysis.
+
+New time-series groups record the types in their header. For an older group, the reader checks whether float32 packing reproduces its stored group identifier. This needs additional band metadata reads. A mismatch keeps the original reader behaviour. A direct `xr.open_zarr` call can decode JSON numbers at a different precision. Use `open_published_groups(root, decode_cf=False)` to inspect signed packed codes.
+
+### Inspect a field definition in a local publication
 
 ```python
 from pathlib import Path

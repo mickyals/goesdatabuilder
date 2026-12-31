@@ -27,6 +27,7 @@ from .build_time_series import (
     _check_catalog,
     _check_membership,
     _coordinator,
+    _packing_dtypes,
     _plan,
     _preflight,
     _ScanHeader,
@@ -38,16 +39,16 @@ from .publication_index import IndexWriter, Location, read_index
 from .write_scan import _rename_time
 
 
-def _generation(root: Path, name: str) -> Path:
+def _generation(root: Path, name: str, *, must_exist: bool = True) -> Path:
     if os.name != "posix":
         raise OSError("Publication requires a local POSIX directory")
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
         raise ValueError("Expected a single generation name")
     dest = root / "generations" / name
     for directory in (root, dest.parent, dest):
-        if directory.is_symlink() or not directory.is_dir():
+        if directory.is_symlink() or ((must_exist or directory.exists()) and not directory.is_dir()):
             raise ValueError(f"Expected a local directory without links: {directory}")
-    return dest.resolve(strict=True)
+    return dest.resolve(strict=must_exist)
 
 
 def _record(dest: Path) -> dict:
@@ -220,7 +221,10 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
             path = dest / "groups" / f"{key}.zarr"
             with xr.open_zarr(path, chunks=None, decode_cf=False, consolidated=False) as group:
                 grid = plan["slots"][members[0]]["grid"]
-                if group.attrs != {"group_id": key, "grid_id": grid} or group.sizes["time"] != len(members):
+                expected = {"group_id": key, "grid_id": grid}
+                if "packing_dtypes" in group.attrs:
+                    expected["packing_dtypes"] = _packing_dtypes(headers[members[0]].fields)
+                if group.attrs != expected or group.sizes["time"] != len(members):
                     raise ValueError(f"Unexpected native group {key}")
                 _check_chunks(path, group)
                 for slot, digest in enumerate(members):

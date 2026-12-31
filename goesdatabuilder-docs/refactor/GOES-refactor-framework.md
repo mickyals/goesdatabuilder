@@ -406,6 +406,20 @@ The [migration guide](../migration.md) records the removed interfaces. The opera
 
 Configuration no longer supplies band declarations, orbital routing or append policy. The source controls measurement meaning. Optional recipes provide interpretation. Plotting uses the selected flag definition. The old categorical classifier is retired. Future derived output still needs an approved policy and the assigned acceptance checks. M04 and production cutover remain separate decisions.
 
+### Source precision in time-series readers
+
+**30 December 2026 · Researcher decision.** Restore the declared numeric type of each CMI scale and offset before xarray applies CF decoding. The reference product uses separate float32 multiplication and addition. A cast after both operations cannot recover every original decoded value. The accumulation type for a requested statistic is a separate research choice. Keep the existing pixel and aggregate tolerances.
+
+New time-series groups bind the per-field types in `packing_dtypes` in the group header. The publisher checks those types against the original declarations. The declarations participate in the existing group identity and the header is covered by the existing layout and publication checks. No new science object, index format or change to flag meaning is required.
+
+For an earlier group lacking that attribute, reverse the time-reference renaming in memory and check the float32 interpretation against the original group identity, including the band declarations and navigation. Use that interpretation only on an exact match. Otherwise retain the previous xarray decode. The older branch reads additional band metadata. Never rewrite the published generation or silently convert a declared float64 measurement to float32. Keep signed access with `decode_cf=False`. Standalone and historical geographic stores remain unchanged.
+
+### YAML construction
+
+**30 December 2026 · Researcher decision.** Use optional PyYAML for [an explicit local build recipe](../../configs/build.yaml). The three inputs are a publication root, a generation name and sources. A directory requests all local `.nc` candidates under it. A mapping gives each file or known gap an explicit label. Resolve paths relative to the recipe. Never turn an unreadable file, blank value or duplicate label into a gap.
+
+The [commands](../../goesdatabuilder/__main__.py) translate the recipe to the existing inventory. The builder plans, writes or resumes and prepares. A separate publish command independently verifies the candidate and switches the local pointer. The inventory must still match the stored plan. Only the Python caller binds a configured Zarr Store. The recipe supplies no measurement declarations, eligibility rules, geographic selections or interpolation settings.
+
 ### Indexed publication
 
 **M04.1 · Scope.** Separate building, publishing and retrieving a sample. Keep the full checks on completion, recovery and publication. Construction can end at a prepared candidate without opening an orbital view. A [local format 2 publication](../../goesdatabuilder/zarr_store/publication_index.py) captures hashes during the existing preflight and writes a single `index.bin` without another read of the science chunks. The publisher still verifies every physical slot against the originals, including excluded revisions, before installing the index, verification record and pointer in that order.

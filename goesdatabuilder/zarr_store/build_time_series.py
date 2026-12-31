@@ -31,6 +31,7 @@ from .write_scan import _check_destination, _create_fields, _field_definitions, 
 type Inventory = Mapping[str, str | Path | None]
 
 _PREPARATION = {"rule": "abi-full-disk-c07-c16-positive-v1", "support": _SUPPORT_RULE}
+_PACKING = ("scale_factor", "add_offset")
 
 
 class _ScanHeader(NamedTuple):
@@ -50,6 +51,15 @@ class _ScanHeader(NamedTuple):
     navigation: xr.Dataset
 
 
+def _packing_dtypes(fields: dict) -> dict[str, dict[str, str]]:
+    """Preserve the source scalar types lost when packing attributes become JSON numbers."""
+    return {
+        name: {key: np.asarray(attrs[key]).dtype.str for key in _PACKING}
+        for name, (_, _, attrs) in fields.items()
+        if name.startswith("CMI_")
+    }
+
+
 def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
     """Separate navigation identity from the declarations shared by stored fields."""
     grid = grid_id(raw, decoded)
@@ -59,7 +69,7 @@ def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
         # DQF percentages describe one scan, unlike the flag dictionary.
         attrs = {k: v for k, v in field.attrs.items() if not k.startswith("percent_")}
         # A JSON number alone loses the source precision of the packing.
-        for key in ("scale_factor", "add_offset"):
+        for key in _PACKING:
             if key in attrs:
                 attrs[key] = (np.asarray(attrs[key]).dtype.str, attrs[key])
         definitions[name] = (field.dims, field.dtype.str, attrs)
@@ -263,7 +273,12 @@ def _initialize(dest: Path, plan: dict, headers: dict[str, _ScanHeader]) -> None
                 join="exact",
                 combine_attrs="identical",
             )
-            metadata.attrs = {"grid_id": plan["slots"][members[0]]["grid"], "group_id": group}
+            fields = headers[members[0]].fields
+            metadata.attrs = {
+                "grid_id": plan["slots"][members[0]]["grid"],
+                "group_id": group,
+                "packing_dtypes": _packing_dtypes(fields),
+            }
             # A bounded time selection must not decompress the entire history
             # of a coordinate or all per-scan source declarations.
             for var in metadata.variables.values():
@@ -273,7 +288,7 @@ def _initialize(dest: Path, plan: dict, headers: dict[str, _ScanHeader]) -> None
             with xr.open_zarr(path, decode_cf=False, consolidated=False, chunks=None) as stored:
                 xr.testing.assert_equal(metadata, stored)
             with zarr.storage.LocalStore(path) as store:
-                _create_fields(zarr.open_group(store, mode="r+"), headers[members[0]].fields, len(members))
+                _create_fields(zarr.open_group(store, mode="r+"), fields, len(members))
         state = {"format": 1, "plan": plan, "fields": NATIVE_FIELDS, "layout": _seal_tree(staged / "groups", sync=True)}
         _write_json(staged / "manifest.json", state)
         _check_destination(dest)

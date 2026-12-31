@@ -11,9 +11,48 @@ import xarray as xr
 
 from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, VALID_ORBITAL_SLOTS, _axis, grid_id
 
-from .build_time_series import _check_membership, _preflight
+from .build_time_series import _PACKING, _check_membership, _compatibility, _preflight
 from .publication_index import Location, VerifiedStore, east_platform, entries
 from .publish_generation import Publication, _current
+from .write_scan import _rename_time
+
+
+def _decode_group(raw: xr.Dataset, selection: slice | np.ndarray = slice(None)) -> xr.Dataset:
+    """Restore CMI scalar types before xarray applies the scale and offset."""
+    selected = raw.isel(time=selection)
+    names = [name for name in NATIVE_FIELDS if name.startswith("CMI_")]
+    if "packing_dtypes" in raw.attrs:
+        types = raw.attrs["packing_dtypes"]
+        if not isinstance(types, dict) or types.keys() != set(names):
+            raise ValueError("Incomplete CMI packing declarations")
+    else:
+        # Older groups stored untyped JSON numbers. Accept the float32
+        # interpretation only if the original typed group identity proves it.
+        # Use the full header even when the time selection is empty.
+        header = raw.isel(time=0, drop=True)
+        for name in NATIVE_FIELDS:
+            header[name].attrs = _rename_time(header[name].attrs, reverse=True)
+        for name in names:
+            for key in _PACKING:
+                header[name].attrs[key] = np.float32(header[name].attrs[key])
+        if _compatibility(header, header)[1] != raw.attrs["group_id"]:
+            return xr.decode_cf(selected)
+        types = {name: dict.fromkeys(_PACKING, "float32") for name in names}
+
+    for name in names:
+        declarations = types[name]
+        if not isinstance(declarations, dict) or declarations.keys() != set(_PACKING):
+            raise ValueError(f"Invalid packing declarations for {name}")
+        attrs = selected[name].attrs
+        for key in _PACKING:
+            dtype = np.dtype(declarations[key])
+            if dtype.kind not in "iuf":
+                raise ValueError(f"Invalid packing type for {name}.{key}")
+            value = dtype.type(attrs[key])
+            if value.item() != attrs[key]:
+                raise ValueError(f"Packing type changes the value of {name}.{key}")
+            attrs[key] = value
+    return xr.decode_cf(selected)
 
 
 @contextmanager
@@ -37,7 +76,7 @@ def open_prepared_groups(
         views = {}
         for group, members in manifest["plan"]["groups"].items():
             native = stack.enter_context(
-                xr.open_zarr(dest / "groups" / f"{group}.zarr", chunks=chunks, decode_cf=decode_cf, consolidated=False)
+                xr.open_zarr(dest / "groups" / f"{group}.zarr", chunks=chunks, decode_cf=False, consolidated=False)
             )
             if (
                 native.attrs["group_id"] != group
@@ -46,7 +85,8 @@ def open_prepared_groups(
             ):
                 raise ValueError("Native revision order differs from the frozen plan")
             indices = [i for i, key in enumerate(members) if decisions[key]["status"] == "eligible"]
-            views[group] = native.isel(time=np.asarray(indices, dtype=np.intp))
+            selection = np.asarray(indices, dtype=np.intp)
+            views[group] = _decode_group(native, selection) if decode_cf else native.isel(time=selection)
         yield views
 
 
@@ -70,7 +110,7 @@ def open_published_groups(
         for key, _ in entries(dest / "index.bin", index["groups"]):
             store = VerifiedStore(dest, index, key)
             ds = stack.enter_context(
-                xr.open_zarr(store, zarr_format=3, chunks=chunks, decode_cf=decode_cf, consolidated=False)
+                xr.open_zarr(store, zarr_format=3, chunks=chunks, decode_cf=False, consolidated=False)
             )
             positions = list(entries(store.index_path, store.info["positions"]))
             if (
@@ -79,7 +119,8 @@ def open_published_groups(
                 or ds.source_sha256.values.tolist() != [v[0] for _, v in positions]
             ):
                 raise ValueError("Native revision order differs from the publication index")
-            groups[key] = ds.isel(time=np.asarray([i for i, v in positions if v[1]], dtype=np.intp))
+            selection = np.asarray([i for i, v in positions if v[1]], dtype=np.intp)
+            groups[key] = _decode_group(ds, selection) if decode_cf else ds.isel(time=selection)
         yield dest, groups
 
 
@@ -202,7 +243,7 @@ def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, boun
                 if positions[-1] - positions[0] + 1 == len(rows)
                 else np.asarray(positions)
             )
-        ds = xr.decode_cf(raw.isel(time=selection))
+        ds = _decode_group(raw, selection)
         if (
             ds.attrs["group_id"] != key
             or ds.attrs["grid_id"] != store.info["grid"]
