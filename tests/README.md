@@ -18,9 +18,13 @@ Without the optional originals, discovery runs offline controls and reports skip
 | `GOES_TEST_DATA` | Directory with the six original filenames from the [source manifest](../goesdatabuilder-docs/refactor/goes16-point-checks.csv), either flat or each under its SHA-256 directory. |
 | `GOES_TEST_SOURCE` | Path to the original `G16-20240628-18` NetCDF file. |
 | `GOES_TEST_ROOT` | Local root of a verified six-source indexed publication using the default representation. |
+| `GOES_TEST_SEPTEMBER` | Optional local publication for the [September gap trial](../goesdatabuilder-docs/refactor/runs/2026-12-30-intervals.md#offline-checks), 8 September 21 UTC through 9 September 20 UTC. |
+| `GOES_TEST_SEPTEMBER_DATA` | Corresponding original cache with each file under its SHA-256 directory. |
 | `GOES_TEST_LEGACY` | Optional 3 × 3 Toronto geographic control from the [historical build procedure](../goesdatabuilder-docs/refactor/runs/2026-12-30-consolidation.md#commands). |
 
 Use the URL column of the manifest to obtain files. Preserve their names. The fixture loader verifies manifest integrity, sizes and file digests. Historical experiment logs retain the variable names used at the recorded revision.
+
+Run `python -m unittest -v tests.test_sampling` for the September inventory. With both September variables set, the second test reopens the 14-scan trial, checks scheduling without imagery reads and compares the selected Atlantic C13 pair with the digest-verified 08:05 original. It leaves the publication unchanged.
 
 ## Six-source publication
 

@@ -55,6 +55,44 @@ print(definition)
 print((image.CMI_C13.isnull() & image.DQF_C13.notnull() & image.in_region).sum().item())
 ```
 
+## Sample by UTC hour
+
+Keep all scans in the native collection. For an Atlantic time series, first decide which actual timestamps to read. This example takes the earliest observation in each UTC hour and samples 00, 04, 08, 12, 16 and 20 UTC. Remove the stride to keep every hour. The requested day fixes the endpoints even when the first or last hour is empty.
+
+```python
+import pandas as pd
+
+hours = pd.date_range("2024-06-28", periods=24, freq="h")
+with open_goes(root, orbital_slot="GOES-East", time=day, bands=[13]) as east:
+    if not east.indexes["time"].is_unique:
+        raise ValueError("Choose revisions for tied observation times first")
+    # An empty query has no timestamps to resample.
+    hourly = east.time.resample(time="1h").first() if east.sizes["time"] else east.time
+    schedule = hourly.reindex(time=hours).isel(time=slice(None, None, 4))
+    print(schedule.rename("observation_time"))
+    selected = east.sel(time=schedule.dropna("time").values)
+    if selected.sizes["time"]:
+        box = select_geographic(selected, latitude=(0, 30), longitude=(-105, 0))
+        print(box.observation_id.values, box.source_sha256.values, box.time_bounds.values)
+        mean = box.CMI_C13.mean(("row", "column"), dtype="float64").compute()
+        # Insert empty positions only in the reduced result.
+        series = mean.assign_coords(hour=mean.time.dt.floor("h")).swap_dims({"time": "hour"})
+        text_fill = {k: "" for k, v in series.coords.items() if v.dtype.kind in "TUS"}
+        regular = series.reindex(hour=schedule.time.values, fill_value=text_fill)
+        regular = regular.assign_coords(scan_present=regular.time.notnull())
+        print(regular)
+```
+
+The schedule holds an actual scan time or `NaT` at each nominal position. Select complete scans before computing a statistic. Taking the first nonmissing value separately in each pixel or field can combine measurements and flags from different scans. Here the only aggregation is the spatial mean of finite C13 values in one region per scan. A missing measurement can have a valid quality flag. Check the inventory and eligibility decisions to explain an empty time.
+
+| Xarray operation | Meaning on the September control |
+|---|---|
+| `ds.isel(time=slice(None, None, 4))` | Every fourth stored observation. The interval varies across gaps. |
+| `ds.time.resample(time="4h").first()` | First available time in each four-hour window. The 04–08 UTC window on 9 September selects 06:25. |
+| Hourly schedule followed by a stride of four from midnight | First observation in each selected hour. The 04 UTC position stays empty. |
+
+The [tutorial](../notebooks/01_native_goes.ipynb) compares all 176 expected September hours with the 166 recorded timestamps. Both 04 and 16 UTC on 9 September remain empty among the 44 four-hourly positions. Exact matching against the top of each hour would miss every original timestamp.
+
 ## Interpolate a bounded native window
 
 Choose a target and a surrounding geographic window. Keep the time dimension even for one observation.

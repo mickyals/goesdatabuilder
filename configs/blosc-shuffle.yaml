@@ -1,0 +1,12 @@
+# Byte-shuffle finalist from the July science payload comparison.
+root: ../output/goes
+generation: blosc-shuffle
+sources: ../data/scans
+read_bands: [13]
+backend: local
+encoding:
+  chunks: [1, 452, 452]
+  shards: null
+  filters: []
+  serializer: {name: bytes, endian: little}
+  compressors: [{name: blosc, cname: zstd, clevel: 3, shuffle: shuffle}]

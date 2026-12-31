@@ -20,6 +20,23 @@ KEY = ["observation_id", "dataset_name", "source_sha256"]
 
 
 class CatalogWorkers(unittest.TestCase):
+    def test_explicit_gap_and_failed_copy_are_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inputs = {"NA": None, "001": root / "missing.nc"}
+            catalog = Catalog.from_inventory(inputs)
+            self.assertEqual(catalog.sources.status.tolist(), ["gap", "error"])
+            self.assertEqual(catalog.validation_errors.file_path.tolist(), [str(inputs["001"])])
+            self.assertTrue(catalog.observations.empty)
+            catalog.to_csv(root)
+            restored = Catalog.from_csv(root)
+            pd.testing.assert_frame_equal(catalog.sources, restored.sources)
+            bad = restored.sources
+            bad.loc[1, "status"] = "gap"
+            bad.to_csv(root / "sources.csv", index=False)
+            with self.assertRaisesRegex(ValueError, "source evidence"):
+                Catalog.from_csv(root)
+
     def test_validate_workers_before_scanning(self):
         for count in (0, -1, True, 1.5, "2"):
             with self.subTest(count=count), self.assertRaisesRegex(ValueError, "workers"):
@@ -193,6 +210,10 @@ class CatalogRoundTrip(unittest.TestCase):
         quality = loaded.data_quality.set_index("source_sha256").grb_errors_percent
         self.assertEqual(quality[modified.source_sha256], 0.25)
         self.assertEqual(quality[self.inventory[original]["file_sha256"]], 0)
+        # Conflicting revisions must survive inventory inspection for review.
+        candidates = Catalog.from_inventory({"changed": copy, "pinned": original})
+        self.assertEqual(candidates.sources.source_sha256.nunique(), 2)
+        self.assertEqual(len(candidates.band_statistics), 32)
 
     def test_legacy_and_preflight(self):
         first = Catalog().scan_files(self.paths[:1])

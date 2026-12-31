@@ -7,7 +7,7 @@ import xarray as xr
 from zarr.storage import StorePath
 
 from .abi_netcdf import normalize_bands
-from .zarr_store.build_time_series import Inventory
+from .observation_catalog import Inventory, _source_paths
 from .zarr_store.copy_generation import copy_generation
 from .zarr_store.encoding import normalize_encoding
 from .zarr_store.open_time_series import open_goes
@@ -97,8 +97,9 @@ def load_recipe(path: str | Path) -> Recipe:
     Parameters
     ----------
     path : str or Path
-        YAML file defining root, generation and sources. Relative paths
-        start at this file's parent directory. Use literal null for a gap.
+        YAML file defining root, generation and a directory, path list or
+        labelled sources. Relative paths start at this file's parent
+        directory. Use literal null for a gap in a mapping.
 
     Returns
     -------
@@ -155,10 +156,12 @@ def load_recipe(path: str | Path) -> Recipe:
     node = recipe["sources"]
     if isinstance(node, str):
         sources = local(node)
+    elif isinstance(node, list):
+        sources = _source_paths([local(item) for item in node])
     elif isinstance(node, dict):
         sources = {label: None if item is None else local(item) for label, item in node.items()}
     else:
-        raise ValueError("Expected a source directory or YAML mapping")
+        raise ValueError("Expected a source directory, path list or YAML mapping")
     if any(recipe[k] is None for k in optional & recipe.keys()):
         raise ValueError("Omit optional settings to use defaults")
     build = normalize_bands(recipe.get("build_bands"))

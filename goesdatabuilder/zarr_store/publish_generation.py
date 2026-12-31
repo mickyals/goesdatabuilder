@@ -22,10 +22,9 @@ from goesdatabuilder.abi_netcdf import (
     fields_for,
     source_revision,
 )
-from goesdatabuilder.observation_catalog import _disk_metadata
+from goesdatabuilder.observation_catalog import Inventory, _disk_metadata
 
 from .build_time_series import (
-    Inventory,
     _check_catalog,
     _check_membership,
     _coordinator,
@@ -218,8 +217,9 @@ def publish_generation(
         Local POSIX publication directory with a single coordinator.
     generation : str
         Prepared child name under generations.
-    sources : mapping
-        Original labels, local paths and known gaps, including exclusions.
+    sources : list of paths or mapping
+        Same local paths or labelled inventory used for construction, including
+        known gaps and excluded scans. Input order may change.
     bands, encoding : optional
         Same build selection and lossless encoding used for the candidate.
 

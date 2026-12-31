@@ -21,9 +21,30 @@ with open_native_scan(source, bands=[13]) as scan:
 
 `write_native_scan(source, destination)` writes all pairs to a new standalone Zarr group at position zero. Use the original NetCDFs directly when building a collection. Individual groups have no publication pointer or orbital index.
 
+## Build from a list
+
+Start with an explicit list of local NetCDF paths. This example includes every nested `.nc` file under `data/scans`. Use a fresh destination and keep the originals for independent publication checks.
+
+```python
+from pathlib import Path
+
+from goesdatabuilder import build_time_series, publish_generation
+
+files = list(Path("data/scans").rglob("*.nc"))
+root = Path("output/from-list")
+candidate = root / "generations" / "first"
+build_time_series(files, candidate, prepare=True)
+# Review candidate / "prepared.json" before switching readers.
+publish_generation(root, "first", sources=files)
+```
+
+Planning runs before writing. It hashes the inputs, checks identities and groups compatible fields by native grid and definitions. Within each group it orders **all distinct scans by decoded observation time**. An hour can contain any number of scans. List order can change on resume or publication. Each distinct absolute path labels one input, so repeated paths collapse and identical basenames in distinct directories survive. Changing a path changes that inventory. Keep any [original provider locators and known gaps](observation_catalog.md#keep-original-provider-keys) with a labelled mapping instead of a path list.
+
+The native groups preserve even scans excluded from the prepared view. A gap has no physical slot. An unreadable file or conflicting revision requires investigation. Publishing checks the whole inventory against the source files before switching readers.
+
 ## Plan native groups
 
-Set the [recipe](configs/configuration.md) to your inventory. In Python, a mapping of string labels to local paths or `None` can also be passed directly. Run the remaining examples in order.
+For explicit planning, set the [recipe](configs/configuration.md) to your inventory and run the remaining examples in order. You can also pass a path list or labelled mapping directly to `plan_time_series` in Python.
 
 ```python
 from goesdatabuilder import load_recipe, plan_time_series
@@ -56,8 +77,9 @@ Joint support counts pixels with non-fill CMI and their own non-fill, declared D
 ```python
 from goesdatabuilder import GOESMetadataCatalog
 
-files = [path for path in sources.values() if path is not None]
-catalog = GOESMetadataCatalog().scan_files(files, measure_full_disk=True)
+catalog = GOESMetadataCatalog.from_inventory(sources, measure_full_disk=True)
+if not catalog.validation_errors.empty:
+    raise ValueError(catalog.validation_errors)
 print(catalog.full_disk_selection(plan))
 ```
 

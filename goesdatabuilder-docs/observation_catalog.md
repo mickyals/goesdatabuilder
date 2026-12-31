@@ -29,7 +29,41 @@ assert len(files) == len(reloaded) == len(catalog)
 
 `scan_directory(directory, pattern="**/*.nc", hash_sources=True)` discovers files by glob and requests a digest for each candidate. Repeated calls to `scan_files` or `scan_directory` accumulate candidates. A repeated observation does not establish another hour of data.
 
-### Inspect a large inventory
+## Keep original provider keys
+
+For a build inventory, use `GOESMetadataCatalog.from_inventory`. It accepts the same local path list or labelled mapping as the builder and always measures SHA-256. With a list the labels are absolute paths. With a mapping each label can be a complete provider locator, including bucket and original key. Keep the creation suffix. Give each object a unique label, even within one hour.
+
+This example uses the two byte-matched locators for the 28 June 2024 18 UTC control and a known September gap. The values refer to an already acquired local copy.
+
+```python
+from pathlib import Path
+
+from goesdatabuilder import GOESMetadataCatalog, plan_time_series
+
+name = "OR_ABI-L2-MCMIPF-M6_G16_s20241801800209_e20241801809529_c20241801810005.nc"
+key = f"ABI-L2-MCMIPF/2024/180/18/{name}"
+local = Path("data/scans") / name
+sources = {
+    f"s3://noaa-goes16/{key}": local,
+    f"https://redoak.cs.toronto.edu/thredds/fileServer/datasets/GOES/GOES16/{key}": local,
+    "G16-20240908-23": None,
+}
+catalog = GOESMetadataCatalog.from_inventory(sources)
+catalog.to_csv("output/source-catalog")
+print(catalog.sources)
+if not catalog.validation_errors.empty:
+    raise ValueError(catalog.validation_errors)
+plan = plan_time_series(sources)
+assert len(plan["inventory"]) == 3 and len(plan["slots"]) == 1
+```
+
+The labels are caller-supplied provenance. Use public locators without credentials or temporary signatures. Check downloaded bytes against your source evidence before assigning two locators to one copy. The library only opens local paths. A list alone cannot recover the original bucket or key.
+
+`sources.csv` stores each label, local path, measured digest and status. An `inspected` entry points to the observation by digest. An `error` points to a failed path in `validation_errors.csv`. An explicit `gap` has neither path nor digest. A failed download cannot establish absence. Keep the acquisition record for gap evidence and transfer failures.
+
+Pass the **same mapping** to planning, construction and publication. The generation's `manifest.json` preserves all labels in `plan.inventory`, mapped to digests or null. Each digest identifies one stored scan and its catalogue. Reload the standalone inspection with `GOESMetadataCatalog.from_csv` and inspect `.sources` for aliases. A list of successful file paths alone loses aliases, failures and gaps.
+
+## Inspect a large inventory
 
 `scan_files` and `scan_directory` take an optional `workers` count. The default of one runs in the current process. A larger value uses separate processes, each opening and closing its own files. For a script, start the scan under the standard Python entry point guard.
 
@@ -74,6 +108,7 @@ Match rows using `observation_id`, `dataset_name` and `source_sha256`. Add `band
 
 | File | Contents |
 |---|---|
+| `sources.csv` | Inventory inspection only. Original labels, local paths, SHA-256 and inspection status, including aliases and gaps |
 | `observations.csv` | Promoted source attributes, absolute path, size in MiB, timestamp, bounds, digest and `inspection_issues` as a JSON list |
 | `band_statistics.csv` | One row per band (16 for a source inspection, selected bands in a build) with the band number, CMI and DQF presence, reported min, max, mean, standard deviation and nullable outlier count |
 | `global_data_quality.csv` | Source identity and the reported GRB and L0 error percentages |
@@ -115,7 +150,7 @@ For a [prepared collection](storage.md#open-a-prepared-collection), the writer m
 
 ## Compatibility and failure boundaries
 
-`csv_exists(out)` checks for `observations.csv`, which is sufficient for path discovery. `csv_exists(out, all_files=True)` checks the physical presence of all four files. `files_from_csv(out)` reads only paths. `from_csv(out)` accepts an absent or empty error table and checks metric references in revision-keyed exports. Supply the directory explicitly as a string or `Path`.
+`csv_exists(out)` checks for `observations.csv`, which is sufficient for path discovery. `csv_exists(out, all_files=True)` checks the four original files, including the error table. The optional inventory export is independent. `files_from_csv(out)` reads only paths. `from_csv(out)` accepts an absent or empty error table and checks metric references in revision-keyed exports. Supply the directory explicitly as a string or `Path`.
 
 Legacy quality CSVs lack an observation key. They remain readable without assigning identities by row position. Rescan original files into a new directory to obtain keyed metrics. Keep the old directory for comparison.
 

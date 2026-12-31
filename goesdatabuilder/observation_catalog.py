@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from functools import partial
@@ -24,6 +24,31 @@ from .geographic_selection import daylight_counts
 
 logger = logging.getLogger(__name__)
 
+type Inventory = Mapping[str, str | Path | None] | list[str | Path] | tuple[str | Path, ...]
+
+
+def _source_paths(sources: Inventory) -> dict[str, Path | None]:
+    """Keep explicit labels verbatim. Name list entries by their full local paths."""
+    if isinstance(sources, Mapping):
+        if any(not isinstance(label, str) or not label.strip() for label in sources):
+            raise ValueError("Inventory entries require a nonempty string key")
+        entries = sources.items()
+    elif isinstance(sources, (list, tuple)):
+        entries = ((None, value) for value in sources)
+    else:
+        raise ValueError("Expected a list of local paths or a labelled mapping")
+    result = {}
+    for label, value in entries:
+        if label is not None and value is None:
+            result[label] = None
+            continue
+        if not isinstance(value, (str, PathLike)) or not str(value).strip() or "://" in str(value):
+            raise ValueError(f"Expected a local path for {label or 'each list entry'}")
+        path = Path(value).absolute()
+        result[label if label is not None else str(path)] = path
+    return result
+
+
 _TIME_COLUMNS = (
     "time_coverage_start",
     "time_coverage_end",
@@ -38,6 +63,8 @@ _TABLES = {
     "global_data_quality.csv": "_data_quality",
     "validation_errors.csv": "_validation_errors",
 }
+_EXPORTS = _TABLES | {"sources.csv": "_sources"}
+_SOURCE_COLUMNS = ["label", "file_path", "source_sha256", "status"]
 _REVISION = ("observation_id", "dataset_name", "source_sha256")
 _SUPPORT_RULE = "abi-full-disk-joint-v1"
 _COUNTS = ("joint_observed_count", "cmi_missing_count", "dqf_missing_count", "dqf_undeclared_count")
@@ -411,11 +438,36 @@ class GOESMetadataCatalog:
 
     def __init__(self) -> None:
         """Start with empty tables and no filesystem side effects."""
+        self._sources = pd.DataFrame()
         self._observations = pd.DataFrame()
         self._band_statistics = pd.DataFrame()
         self._data_quality = pd.DataFrame()
         self._validation_errors = pd.DataFrame()
         self._pending_errors = []
+
+    @classmethod
+    def from_inventory(
+        cls, sources: Inventory, *, measure_full_disk: bool = False, workers: int = 1
+    ) -> "GOESMetadataCatalog":
+        """Inspect a build inventory, keeping all source labels and one record per digest.
+
+        Supply local paths or a mapping from original locators to local copies.
+        Only an explicit None records a gap. Keep failed copies in the inventory
+        and inspect validation_errors before building. No network access occurs.
+        """
+        paths = _source_paths(sources)
+        catalog = cls()
+        files = dict.fromkeys(path for path in paths.values() if path is not None)
+        digests = {}
+        catalog._collect(_scan_records(files, workers, hash_sources=True, measure_full_disk=measure_full_disk), digests)
+        rows = []
+        for label, path in paths.items():
+            location = str(path) if path is not None else ""
+            digest = digests.get(location, "")
+            status = "inspected" if digest else "error" if location else "gap"
+            rows.append((label, location, digest, status))
+        catalog._sources = pd.DataFrame(rows, columns=_SOURCE_COLUMNS)
+        return catalog
 
     def scan_file(
         self,
@@ -459,19 +511,33 @@ class GOESMetadataCatalog:
         """
         if not self._observations.empty and "source_sha256" not in self._observations:
             raise ValueError("Keep the legacy catalog separate and scan into a new catalog")
+        self._collect(
+            _scan_records(file_paths, workers, hash_sources=hash_sources, measure_full_disk=measure_full_disk)
+        )
+        return self
+
+    def _collect(
+        self, records: Iterator[tuple[dict | None, dict | None]], digests: dict[str, str] | None = None
+    ) -> None:
+        """Share batch inspection. Only a newly hashed inventory can establish byte aliases."""
+        seen = set()
         observations, bands, quality = [], [], []
-        for record, error in _scan_records(
-            file_paths, workers, hash_sources=hash_sources, measure_full_disk=measure_full_disk
-        ):
+        for record, error in records:
             if error is not None:
                 self._pending_errors.append(error)
-            else:
-                observations.append(record["global_attrs"])
-                bands.extend(record["band_statistics"])
-                quality.append(record["data_quality"])
+                continue
+            attrs = record["global_attrs"]
+            if digests is not None:
+                digest = attrs["source_sha256"]
+                digests[attrs["file_path"]] = digest
+                if digest in seen:
+                    continue
+                seen.add(digest)
+            observations.append(attrs)
+            bands.extend(record["band_statistics"])
+            quality.append(record["data_quality"])
         self._add_rows(observations, bands, quality)
         self._flush_errors()
-        return self
 
     def scan_directory(
         self,
@@ -541,7 +607,7 @@ class GOESMetadataCatalog:
         self._flush_errors()
         root.mkdir(parents=True, exist_ok=True)
         pending = {}
-        for filename, attr in _TABLES.items():
+        for filename, attr in _EXPORTS.items():
             frame = getattr(self, attr)
             path = root / filename
             exists = path.is_file() and path.stat().st_size > 0
@@ -570,9 +636,15 @@ class GOESMetadataCatalog:
         """Load available tables, retaining legacy quality rows without inferring identities."""
         root = Path(output_dir)
         catalog = cls()
-        for filename, attr in _TABLES.items():
+        for filename, attr in _EXPORTS.items():
             path = root / filename
             if not path.is_file() or (attr == "_validation_errors" and path.stat().st_size == 0):
+                continue
+            if attr == "_sources":
+                # Locators and labels such as "NA" and "001" are exact text.
+                catalog._sources = pd.read_csv(path, dtype=str, keep_default_na=False)
+                if set(catalog._sources) != set(_SOURCE_COLUMNS) or catalog._sources.label.str.strip().eq("").any():
+                    raise ValueError("Invalid source inventory columns or labels")
                 continue
             frame = pd.read_csv(
                 path,
@@ -604,6 +676,18 @@ class GOESMetadataCatalog:
                 keys = pd.MultiIndex.from_frame(table[list(_REVISION)])
                 if not keys.isin(revisions).all():
                     raise ValueError("Catalog metric references an unknown source revision")
+        if not catalog._sources.empty:
+            sources = catalog._sources
+            observed = set(catalog._observations.get("source_sha256", ()))
+            failed = set(catalog._validation_errors.get("file_path", ()))
+            for row in sources.itertuples():
+                if row.status == "gap" and not row.file_path and not row.source_sha256:
+                    continue
+                if row.status == "error" and row.file_path in failed and not row.source_sha256:
+                    continue
+                if row.status == "inspected" and row.file_path and row.source_sha256 in observed:
+                    continue
+                raise ValueError(f"Inconsistent source evidence for {row.label}")
         return catalog
 
     @classmethod
@@ -622,6 +706,11 @@ class GOESMetadataCatalog:
         for attr in _TABLES.values():
             setattr(catalog, attr, pd.concat([getattr(part, attr) for part in parts], ignore_index=True))
         return catalog
+
+    @property
+    def sources(self) -> pd.DataFrame:
+        """Return the supplied inventory labels, local copies, measured digests and inspection outcomes."""
+        return self._sources.copy()
 
     @property
     def observations(self) -> pd.DataFrame:

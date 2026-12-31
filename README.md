@@ -29,7 +29,11 @@ python -m goesdatabuilder --help
 
 For the Python API alone, install with `python -m pip install .`. For the tutorial, also install `jupyterlab` and launch `python -m jupyter lab notebooks/01_native_goes.ipynb`.
 
-## Build from YAML
+## Build a collection
+
+Pass a [list of local files](goesdatabuilder-docs/storage.md#build-from-a-list) in Python or use the YAML workflow below. Each distinct scan retains its observation time, including multiple scans in the same hour. Use [labelled inputs](goesdatabuilder-docs/observation_catalog.md#keep-original-provider-keys) for original provider keys and known gaps. Choose [hourly or four-hourly samples](goesdatabuilder-docs/analysis.md#sample-by-utc-hour) when reading.
+
+### Build from YAML
 
 Place the original NetCDF files in `data/scans/` or set `sources` in [configs/build.yaml](configs/build.yaml). Paths are relative to the recipe. The example builds all 16 band pairs under `output/goes/` and opens band 13. Choose the [bands, layout and codecs](goesdatabuilder-docs/configs/configuration.md) before starting.
 

@@ -353,7 +353,13 @@ B(s_k) = (g, k)     time_g[k] = t(s_k)     Z[g, f, k, i, j] = N[s_k, f, i, j]
 - **Space.** A collection can span several groups. An identical array shape does not establish geographic alignment. A change in flag definitions can also require a separate group on the same grid. Resolve native locations per geometry. Return a native window with a centre-inclusion mask for a geographic box. Test POINT, SERIES, BOX, DOMAIN and READS.
 - **Research choices.** Request a common spatial grid explicitly when needed. Nearest neighbour, bilinear interpolation in native coordinates and linear interpolation on a Delaunay triangulation are candidates with different contributors. Treat DQF categorically. Regularising time, filling gaps, filtering flags and fitting normalisation also require explicit choices. Test GRID-01, DQF-02 and EQUIV-01 for spatial derivations.
 
-The [East platform handover](#orbital-slot-queries) is settled. General precedence among competing hourly observations, handling anomalous times, exact tie breaking, derived quality rules, incremental extension and production cutover remain open. The researcher retains authority over scientific meaning, architecture and release.
+**31 December 2026 · Researcher decision.** Preserve every distinct supplied observation. Catalogue every discovered source location and associate its exact provider locator with the verified revision. Two identical copies retain both locations and share one physical slot. Keep distinct scans in the same hour. Report conflicts and validation failures. Scientific eligibility is a separate decision over the preserved data.
+
+The [inventory catalogue](../observation_catalog.md#keep-original-provider-keys) accepts the same mapping or local path list as planning, construction and publication. Labels can be complete provider URIs. A plain list labels inputs by their full local paths. Keep acquisition evidence for remote keys and known gaps. An unavailable local copy cannot establish an archive gap. Reordering a list must preserve revision addresses. Replacing a revision or removing an explicit gap must fail a frozen comparison.
+
+**Sampling.** Native time stays irregular. Use ordinary [xarray selection](../analysis.md#sample-by-utc-hour) for a requested regular view. Retain actual observation time and source identity alongside each nominal position. Leave an empty position without a scan, measurement or flag. Never select a replacement observation separately for each field or pixel. The [September control](REAL-DATA.md#hourly-interval-caches) tests all 176 expected UTC hours, 166 observation instants and ten gaps. Taking the first observation within an hour is an example research choice.
+
+The [East platform handover](#orbital-slot-queries) is settled. Handling anomalous times, resolving competing revisions, incremental extension and production cutover remain open. The researcher retains authority over scientific meaning, architecture and release.
 
 ### Prepared membership over native slots
 
@@ -418,7 +424,7 @@ For an earlier group lacking that attribute, reverse the time-reference renaming
 
 ### YAML construction
 
-**30 December 2026 · Researcher decision.** Use optional PyYAML for [an explicit local build recipe](../../configs/build.yaml). The three inputs are a publication root, a generation name and sources. A directory requests all local `.nc` candidates under it. A mapping gives each file or known gap an explicit label. Resolve paths relative to the recipe. Never turn an unreadable file, blank value or duplicate label into a gap.
+**30 December 2026 · Researcher decision.** Use optional PyYAML for [an explicit local build recipe](../../configs/build.yaml). The three inputs are a publication root, a generation name and sources. A directory requests all local `.nc` candidates under it. A list requests the supplied local paths. A mapping gives each file or known gap an explicit label. Resolve paths relative to the recipe. Never turn an unreadable file, blank value or duplicate label into a gap.
 
 The [commands](../../goesdatabuilder/__main__.py) translate the recipe to the existing inventory. The builder plans, writes or resumes and prepares. A separate publish command independently verifies the candidate and switches the local pointer. The inventory must still match the stored plan. Only the Python caller binds a configured Zarr Store. The recipe supplies no measurement declarations, eligibility rules, geographic selections or interpolation settings.
 

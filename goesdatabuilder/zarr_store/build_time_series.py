@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -30,16 +30,16 @@ from goesdatabuilder.observation_catalog import (
     _SUPPORT_RULE,
     _TABLES,
     GOESMetadataCatalog,
+    Inventory,
     _band_support,
     _disk_metadata,
+    _source_paths,
     inspect_packed_scan,
 )
 
 from .encoding import check_shards, normalize_encoding
 from .publication_index import IndexWriter
 from .write_scan import _check_destination, _create_fields, _field_definitions, _metadata, _write_field
-
-type Inventory = Mapping[str, str | Path | None]
 
 _PREPARATION = {"rule": "abi-full-disk-c07-c16-positive-v1", "support": _SUPPORT_RULE}
 _PACKING = ("scale_factor", "add_offset")
@@ -95,12 +95,13 @@ def _compatibility(raw: xr.Dataset, decoded: xr.Dataset) -> tuple[str, str]:
 def plan_time_series(
     sources: Inventory, *, bands: Bands = None, encoding: dict | None = None, expected: dict | None = None
 ) -> dict:
-    """Map labelled local files to revisions and assign each revision a group and slot.
+    """Assign each distinct local scan a group and chronological slot.
 
     Parameters
     ----------
-    sources : mapping
-        Local paths by label. Use None for an explicitly missing entry.
+    sources : list of paths or mapping
+        Local paths in any order, or labels mapped to paths. Use full provider
+        locators as labels to preserve their keys and None for known gaps.
     bands : list of int, optional
         CMI and DQF pairs to preserve. Omission selects all sixteen.
     encoding : dict, optional
@@ -136,16 +137,13 @@ def _plan(
     inventory = {}
     slots = {}
     owners = {}
-    if any(not isinstance(label, str) or not label for label in sources):
-        raise ValueError("Inventory entries require a nonempty string key")
     # Retain every label. Choose the same representative path for identical
     # bytes on a reversed restart, including when there are several copies.
     locations = {}
-    for label, location in sorted(sources.items()):
-        if location is None:
+    for label, path in sorted(_source_paths(sources).items()):
+        if path is None:
             inventory[label] = None
             continue
-        path = Path(location).absolute()
         if path in locations:
             inventory[label] = locations[path]
             continue
@@ -451,8 +449,9 @@ def build_time_series(
 
     Parameters
     ----------
-    sources : mapping
-        Labels mapped to local NetCDF paths or None for known gaps.
+    sources : list of paths or mapping
+        Local NetCDF paths in any order, or labels mapped to paths or None
+        for known gaps. The decoded observation times determine slot order.
     bands : list of int, optional
         Preserve these CMI and DQF pairs and measure their full-disk support.
         Omission selects all sixteen. Use the same selection at publication.
@@ -483,7 +482,7 @@ def build_time_series(
     """
     if os.name != "posix":
         raise OSError("Native collection recovery requires a local POSIX directory")
-    if "://" in str(destination) or any("://" in str(path) for path in sources.values()):
+    if "://" in str(destination):
         raise ValueError("Expected a local destination")
     dest = Path(destination)
     if dest.is_symlink() or (dest.exists() and not (dest / "manifest.json").is_file()):

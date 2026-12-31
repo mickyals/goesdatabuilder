@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,9 +14,13 @@ import numpy as np
 import xarray as xr
 
 from goesdatabuilder import (
+    GOESMetadataCatalog,
     build_time_series,
+    inspect_packed_scan,
     open_abi_netcdf,
+    open_goes,
     plan_time_series,
+    publish_generation,
     read_native_point,
     write_native_scan,
 )
@@ -25,6 +30,11 @@ from tests.reference import EVIDENCE, records, verified_inventory
 
 
 class PendingChunkKeys(unittest.TestCase):
+    def test_invalid_sources_before_io(self):
+        for inputs in ("one.nc", [None], ["one.nc", ""], ["s3://bucket/key"], {" ": None}, {1: "one.nc"}, []):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                plan_time_series(inputs)
+
     def test_interrupted_replacement(self):
         with tempfile.TemporaryDirectory() as work:
             dest = Path(work) / "candidate"
@@ -132,6 +142,77 @@ class TimeSeriesPlan(unittest.TestCase):
         for row in sorted(self.sources.values(), key=lambda r: r["observation_utc"]):
             expected.setdefault(audit[row["case_id"]], []).append(row["file_sha256"])
         self.assertCountEqual(plan["groups"].values(), expected.values())
+
+    def test_two_instants_in_one_hour(self):
+        # Controlled planner input only. Reverse the sort implied by the two
+        # filenames and place both decoded instants in the same hour.
+        early, late = (self.inventory[f"G16-20240628-{hour}"] for hour in ("18", "19"))
+        shifts = {early.name: timedelta(minutes=20), late.name: timedelta(minutes=-50)}
+
+        def shifted(*args, **kwargs):
+            decoded, record = inspect_packed_scan(*args, **kwargs)
+            attrs = record["global_attrs"]
+            for key in ("time", "time_bounds_start", "time_bounds_end", "time_coverage_start", "time_coverage_end"):
+                attrs[key] += shifts[attrs["dataset_name"]]
+            return decoded, record
+
+        with patch("goesdatabuilder.zarr_store.build_time_series.inspect_packed_scan", shifted):
+            plan = plan_time_series([early, late])
+        ordered = [self.sources[p]["file_sha256"] for p in (late, early)]
+        self.assertEqual(list(plan["groups"].values()), [ordered])
+        self.assertEqual([plan["slots"][key]["time"][11:16] for key in ordered], ["18:15", "18:25"])
+
+    def test_path_list_build_resume_and_publication(self):
+        early, late = (self.inventory[f"G16-20240628-{hour}"] for hour in ("18", "19"))
+        files = [str(late), early, early]
+        plan = plan_time_series(files, bands=[13])
+        expected = [self.sources[p]["file_sha256"] for p in (early, late)]
+        self.assertEqual(list(plan["groups"].values()), [expected])
+        self.assertEqual(plan["inventory"], {str(p.absolute()): self.sources[p]["file_sha256"] for p in (early, late)})
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "generations" / "pair"
+            build_time_series(files, dest, bands=[13], expected=plan)
+            with patch("goesdatabuilder.zarr_store.build_time_series._write_slot", side_effect=AssertionError):
+                build_time_series([early, late], dest, bands=[13], expected=plan, prepare=True)
+            with self.assertRaisesRegex(ValueError, "frozen plan"):
+                publish_generation(tmp, "pair", sources=[early], bands=[13])
+            self.assertFalse((Path(tmp) / "CURRENT.json").exists())
+            publish_generation(tmp, "pair", sources=[early, late], bands=[13])
+            with open_goes(tmp, orbital_slot="GOES-East") as ds:
+                self.assertEqual(ds.source_sha256.values.tolist(), expected)
+                self.assertEqual(
+                    ds.observation_id.values.tolist(), [self.sources[p]["observation_id"] for p in (early, late)]
+                )
+                self.assertTrue(ds.indexes["time"].is_monotonic_increasing)
+                for i, path in enumerate((early, late)):
+                    ref = self.sources[path]
+                    self.assertEqual(ds.CMI_C13[i, 638, 2545].values.item(), float(ref["CMI_C13_K"]))
+                    self.assertEqual(ds.DQF_C13[i, 638, 2545].values.item(), int(ref["DQF_C13_raw"]))
+
+    def test_provider_aliases_and_known_gap(self):
+        source = self.inventory["G16-20240628-18"]
+        row = self.sources[source]
+        s3 = f"s3://noaa-goes16/ABI-L2-MCMIPF/2024/180/18/{source.name}"
+        with tempfile.TemporaryDirectory() as tmp:
+            # Two locators for the same verified bytes, plus a separate alias path.
+            alias = Path(tmp) / source.name
+            alias.symlink_to(source.absolute())
+            sources = {s3: alias, row["url"]: source, "local": source, "G16-20240908-23": None}
+            catalog = GOESMetadataCatalog.from_inventory(sources)
+            catalog.to_csv(tmp)
+            loaded = GOESMetadataCatalog.from_csv(tmp)
+            self.assertEqual(loaded.sources.to_dict("records"), catalog.sources.to_dict("records"))
+            self.assertEqual(loaded.sources.label.tolist(), list(sources))
+            self.assertEqual(loaded.sources.status.tolist(), ["inspected"] * 3 + ["gap"])
+            self.assertEqual((len(loaded), len(loaded.band_statistics), len(loaded.data_quality)), (1, 16, 1))
+            plan = plan_time_series(sources)
+            self.assertEqual(plan["inventory"], {k: p and row["file_sha256"] for k, p in sources.items()})
+            self.assertEqual(loaded.sources.source_sha256.tolist(), [row["file_sha256"]] * 3 + [""])
+            self.assertEqual(list(plan["slots"]), [row["file_sha256"]])
+            changed = {**sources, s3 + ".other": sources[s3]}
+            del changed[s3]
+            with self.assertRaisesRegex(ValueError, "frozen plan"):
+                plan_time_series(changed, expected=plan)
 
     @unittest.skipUnless(os.name == "posix", "Local collection writes require POSIX")
     def test_resume_preflight(self):

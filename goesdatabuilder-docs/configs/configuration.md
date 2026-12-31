@@ -16,7 +16,7 @@ sources: ../data/scans
 |---|---|---|
 | `root` | Required | Local POSIX publication directory. Named generations live under `generations/`. |
 | `generation` | Required | One name beginning with an ASCII letter or digit, followed by letters, digits, `_`, `-` or `.`. |
-| `sources` | Required | Local directory or mapping of labels to local files and known gaps. |
+| `sources` | Required | Local directory, list of local file paths or mapping of labels to local files and known gaps. |
 | `build_bands` | All 16 | Unique integers from 1 through 16. Each stores one CMI/DQF pair. |
 | `read_bands` | All built bands | Nonempty subset opened by `recipe.open`. The example file selects `[13]`. |
 | `backend` | `local` | Where to read the publication. Any other name identifies a store supplied in Python. |
@@ -26,7 +26,15 @@ Use nonempty lists for both band selections. The loader orders them by band numb
 
 ## Define the population
 
-A source directory includes **every nested `.nc` file**, even beside a catalogue or under duplicate basenames. Each relative path becomes its label. To control the exact inventory, replace the `sources` entry with a mapping.
+A source directory includes **every nested `.nc` file**, even beside a catalogue or under duplicate basenames. Each relative path becomes its label. To supply specific files, use a list. Its paths are relative to the recipe and their absolute paths become the labels. Order is optional. The planner orders each compatible group by decoded observation time.
+
+```yaml
+sources:
+  - ../data/scans/first.nc
+  - ../data/scans/second.nc
+```
+
+To preserve [original provider keys](../observation_catalog.md#keep-original-provider-keys), use complete unsigned locators as quoted labels. Keep the values local. For known gaps, use a mapping with a unique label for each missing entry.
 
 ```yaml
 sources:

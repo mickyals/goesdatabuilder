@@ -51,6 +51,11 @@ class Recipe(unittest.TestCase):
             (self.root, "first", {"2024-06-28": source, "gap": None, "alias": source}),
         )
 
+    def test_list_keeps_distinct_paths_and_resolves_against_recipe(self):
+        self.path.write_text(self.header + "sources: [west/a.nc, east/a.nc, west/a.nc]\n")
+        paths = [self.base / name / "a.nc" for name in ("west", "east")]
+        self.assertEqual(load_recipe(self.path).inventory(), {str(path): path for path in paths})
+
     def test_directory_preserves_relative_labels_and_unexpected_names(self):
         scans = self.base / "scans"
         expected = {}
@@ -74,7 +79,9 @@ class Recipe(unittest.TestCase):
             ("sources: {hour: missing.nc}", "missing.nc"),
             ("sources: missing-dir", "source directory"),
             ("sources: {hour: 's3://unconfigured/source.nc'}", "local path"),
-            ("sources: [one.nc, two.nc]", "mapping"),
+            ("sources: [one.nc, null]", "nonempty string"),
+            ("sources: ['s3://bucket/key']", "local path"),
+            ("sources: []", "no observations"),
             ("sources: !!python/object:builtins.dict {}", "mapping"),
             ("sources: {hour: a.nc}\n---\nroot: other", "Invalid YAML"),
         ):
@@ -98,7 +105,8 @@ class Recipe(unittest.TestCase):
     def test_build_resume_publish(self):
         source, ref = verified_source()
         (self.base / "day.nc").symlink_to(source)
-        recipe = self.header + f"sources:\n  {DAYLIGHT}: day.nc\n  gap: null\n  alias: day.nc\n"
+        locator = f"s3://noaa-goes16/ABI-L2-MCMIPF/2024/180/18/{source.name}"
+        recipe = self.header + f"sources:\n  {DAYLIGHT}: day.nc\n  gap: null\n  '{locator}': day.nc\n"
         self.path.write_text(recipe)
         candidate = self.root / "generations" / "first"
         pointer = self.root / "CURRENT.json"
@@ -108,7 +116,7 @@ class Recipe(unittest.TestCase):
             self.assertFalse(pointer.exists())
             digest = ref["file_sha256"]
             plan = json.loads((candidate / "manifest.json").read_bytes())["plan"]
-            self.assertEqual(plan["inventory"], {DAYLIGHT: digest, "alias": digest, "gap": None})
+            self.assertEqual(plan["inventory"], {DAYLIGHT: digest, locator: digest, "gap": None})
             self.assertEqual(list(plan["slots"]), [digest])
             with patch("goesdatabuilder.zarr_store.build_time_series._write_slot", side_effect=AssertionError):
                 main(["build", str(self.path)])

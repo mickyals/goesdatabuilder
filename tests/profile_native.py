@@ -153,12 +153,19 @@ def measure(root, sources, rows, output, encoding):
     print("Decisions", Counter(d["status"] for d in decisions.values()))
 
 
-def report(root):
+def report(root, rows):
     """Calculate sustained and per-stage metrics from disjoint event intervals."""
     events = pd.read_csv(root / "events.csv")
     commit, verify = (events[events.stage == stage].set_index("case_id") for stage in ("commit", "verify"))
-    if not commit.index.is_unique or not verify.index.is_unique or set(commit.index) != set(verify.index):
-        raise ValueError("Missing or repeated verification")
+    expected = [r["case_id"] for r in rows if r["file_sha256"]]
+    if events.stage.iloc[-1] != "published":
+        raise ValueError("Missing publication boundary")
+    if not commit.index.is_unique or set(commit.index) != set(expected):
+        raise ValueError("Missing, unexpected or repeated commit")
+    if not verify.index.is_unique or set(verify.index) != set(expected):
+        raise ValueError("Missing, unexpected or repeated verification")
+    if "hour_utc" in rows[0] and commit.index.tolist() != expected:
+        raise ValueError("Commit order differs from the hourly inventory")
     verify = verify.loc[commit.index]
     total = float(events.total_s.iloc[-1])
     prepared = float(events.loc[events.stage == "prepared", "total_s"].item())
@@ -193,13 +200,37 @@ def report(root):
             summary[name]["first_24"] = metrics(frame.iloc[:24])
             summary[name]["last_24"] = metrics(frame.iloc[-24:])
     if len(commit) >= 24:
-        day = (commit.seconds + verify.seconds).rolling(24).sum()
-        last = day.idxmax()
-        summary["slowest_24_commit_and_verify"] = dict(
-            first=commit.index[commit.index.get_loc(last) - 23], last=last, seconds=float(day.max())
-        )
+        for name, seconds in (("commit", commit.seconds), ("commit_and_verify", commit.seconds + verify.seconds)):
+            day = seconds.rolling(24).sum()
+            last = day.idxmax()
+            summary[f"slowest_24_{name}"] = dict(
+                first=commit.index[commit.index.get_loc(last) - 23],
+                last=last,
+                seconds=float(day[last]),
+                mean_s=float(day[last] / 24),
+            )
     (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
+
+
+def compare_pair(baseline, alternative):
+    """Compare the scientific population after both independent publications and reader checks."""
+
+    finalists = json.loads((DOCS / "runs/2026-12-31-july-settings.json").read_bytes())
+
+    def population(root, variant):
+        dest = root / "generations" / "native"
+        manifest = json.loads((dest / "manifest.json").read_bytes())
+        prepared = json.loads((dest / "prepared.json").read_bytes())
+        plan = manifest["plan"]
+        # Physical headers, receipts and index hashes depend on the encoding.
+        if normalize_encoding(plan.pop("encoding", None)) != finalists[variant]:
+            raise ValueError(f"Published encoding differs from the screened {variant} encoding")
+        return plan, manifest["fields"], prepared["preparation"], prepared["decisions"]
+
+    if population(baseline, "baseline") != population(alternative, "blosc-shuffle"):
+        raise ValueError("The two publications differ in source bindings, fields or prepared membership")
+    print("Matched source bindings, fields and prepared membership.")
 
 
 if __name__ == "__main__":
@@ -221,7 +252,7 @@ if __name__ == "__main__":
     args.root.mkdir()
     settings = dict(
         backend="local POSIX",
-        retries=0,
+        retries=None,  # No retry counter. Record any observed retries in the run log.
         filesystem_cache="no eviction",
         netcdf_cache_bytes=4194304,
         zarr_concurrency=zarr.config.get("async.concurrency"),
@@ -237,4 +268,4 @@ if __name__ == "__main__":
     (args.root / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     with (args.root / "events.csv").open("x", newline="") as output:
         measure(args.root, sources, rows, output, encoding)
-    report(args.root)
+    report(args.root, rows)
