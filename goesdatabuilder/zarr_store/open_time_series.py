@@ -12,8 +12,8 @@ import xarray as xr
 from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, VALID_ORBITAL_SLOTS, _axis, grid_id
 
 from .build_time_series import _check_membership, _preflight
-from .publication_index import VerifiedStore, east_platform, entries
-from .publish_generation import _current
+from .publication_index import Location, VerifiedStore, east_platform, entries
+from .publish_generation import Publication, _current
 
 
 @contextmanager
@@ -52,14 +52,14 @@ def open_prepared_groups(
 
 @contextmanager
 def open_published_groups(
-    root: str | Path, *, chunks: dict | None = None, decode_cf: bool = True
-) -> Iterator[tuple[Path, dict[str, xr.Dataset]]]:
-    """Yield one pinned generation directory and its prepared xarray groups.
+    root: Publication, *, chunks: dict | None = None, decode_cf: bool = True
+) -> Iterator[tuple[Location, dict[str, xr.Dataset]]]:
+    """Yield the pinned generation Path or StorePath and its prepared xarray groups.
 
     Use the directory for catalogue and provenance reads in the same context.
     A later publication affects only new opens. Compute lazy results before exit.
     """
-    dest, index = _current(Path(root).absolute())
+    dest, index = _current(root)
     if index is None:
         with open_prepared_groups(dest, chunks=chunks, decode_cf=decode_cf) as groups:
             yield dest, groups
@@ -168,7 +168,7 @@ def _bounds(time: slice | None) -> tuple[int | None, int | None]:
     return (None if start is None else pd.Timestamp(start).value, None if stop is None else pd.Timestamp(stop).value)
 
 
-def _indexed_view(stack: ExitStack, dest: Path, index: dict, slot: str, bounds: tuple) -> xr.Dataset:
+def _indexed_view(stack: ExitStack, dest: Location, index: dict, slot: str, bounds: tuple) -> xr.Dataset:
     """Resolve time before opening arrays or building the selected Dask graph."""
     if index["unknown_orbit"]:
         raise ValueError("Missing or invalid orbital slot in prepared inventory")
@@ -221,14 +221,15 @@ def _indexed_view(stack: ExitStack, dest: Path, index: dict, slot: str, bounds: 
     return result.isel(time=inverse)
 
 
-def open_goes(store: str | Path, *, orbital_slot: str, time: slice | None = None) -> xr.Dataset:
+def open_goes(store: Publication, *, orbital_slot: str, time: slice | None = None) -> xr.Dataset:
     """Open a published orbital slot as a lazy, decoded, time-ordered xarray dataset.
 
     Parameters
     ----------
-    store : str or Path
-        Local publication root containing CURRENT.json. Pin one generation
-        and check encoded objects as they are read.
+    store : str, Path, zarr.abc.store.Store or zarr.storage.StorePath
+        Local publication root containing CURRENT.json or an immutable Store
+        prefix created by copy_generation. Keep the supplied store open
+        through computation. Encoded objects are checked as they are read.
     orbital_slot : str
         Declared orbital slot, for example "GOES-East". East follows G16 before
         2025-04-07 15:10 UTC, then G19, by observation time.
@@ -254,7 +255,7 @@ def open_goes(store: str | Path, *, orbital_slot: str, time: slice | None = None
         raise ValueError(f"Unknown orbital slot: {orbital_slot}")
     with ExitStack() as stack:
         bounds = _bounds(time)
-        generation, index = _current(Path(store).absolute())
+        generation, index = _current(store)
         if index is None:
             groups = stack.enter_context(open_prepared_groups(generation, chunks={}))
             result = _orbital_view(groups, orbital_slot)
@@ -262,6 +263,6 @@ def open_goes(store: str | Path, *, orbital_slot: str, time: slice | None = None
                 result = result.sel(time=time)
         else:
             result = _indexed_view(stack, generation, index, orbital_slot, bounds)
-        result.attrs["generation"] = str(generation)
+        result.attrs["generation"] = str(generation) if isinstance(generation, Path) else index["prepared_sha256"]
         result.set_close(stack.pop_all().close)
         return result

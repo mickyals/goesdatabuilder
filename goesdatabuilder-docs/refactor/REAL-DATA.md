@@ -11,9 +11,25 @@
 | daylight | G16-20240628-18, the [28 June 2024 18 UTC entry](https://redoak.cs.toronto.edu/thredds/catalog/datasets/GOES/GOES16/ABI-L2-MCMIPF/2024/180/18/catalog.html). Its observation time is 18:05:06.934811 UTC. |
 | daylight+2017 | The daylight case plus G16-20170228-00, which has the same array shape and a different projection. MEANING may use the signed controls for the older scan. GRID-01 needs both original grids. |
 | six | All six entries in the [source manifest](goes16-point-checks.csv), including both 2024 afternoon scans. Retain each source identity. |
-| interval | Freeze an additional manifest from the same collection for the agreed slow period. Record expected UTC hours, actual entries, gaps and revisions before the run. A 24-hour subset of the 168-hour interval may serve as the matched pilot. Never count repeated files as additional hours. |
+| interval | Use the frozen 176-hour manifests from the same collection. Record expected UTC hours, actual entries, gaps and revisions before the run. Never count repeated files as additional hours. |
 
 The [manifest](goes16-point-checks.csv) fixes the reference keys, original file URLs, observation timestamps, source IDs, SHA-256 digests and comparison points. An ID ending in 18 denotes the archive hour. Read the actual midpoint and bounds from the file.
+
+## Hourly interval caches
+
+Use the [interval commands](runs/2026-12-30-intervals.md#offline-checks) for the two additional GOES-East G16 ABI-L2-MCMIPF collections. Each manifest covers 176 successive UTC **archive hours**. Preserve every label even if no scan is listed. Keep the six earlier controls and their checksums separate.
+
+| UTC archive hours, endpoints inclusive | Present | Gaps | Use |
+|---|---:|---:|---|
+| [3 July 2024 00 through 10 July 07](intervals/g16-20240703-176.csv) | 176 | 0 | Complete interval with day and night |
+| [4 September 2024 00 through 11 September 07](intervals/g16-20240904-176.csv) | 166 | 10 | Real missing hours and two scans omitted by an older metadata extraction |
+
+1. Verify [the interval checksums](intervals/SHA256SUMS). For a present hour, `catalog_xml` identifies the hourly catalogue. Match its dataset ID, path, filename and HTTPServer service to `url`. For a gap, the URL of the **daily** catalogue is recorded instead. Check for an absent hour link and a 404 from its hourly catalogue. A failed transfer, absent local file, changed source or unreadable catalogue blocks verification. Keep any discrepancies separate from the frozen inventory.
+2. Resolve each original under `~/.cache/goesdatabuilder/m042/<manifest stem>/<file_sha256>/<original filename>`. Follow the [input check](#reproduce-the-input-check) when acquiring an absent file. The digest fixes the downloaded revision. The two raw control columns are the original signed codes at Toronto (638, 2545) on this grid. They do not determine membership.
+3. Run the [offline verifier](../../tests/verify_interval.py) for each interval. It passes a path for every present hour and `None` only for an explicit gap. Check the complete file hashes, source identities, actual times and bounds, and the two directions of the revision-to-slot mapping. Planning alone does not establish pixel support.
+4. Run the September trial in a fresh private directory. The 24 labels from 8 September 21 through 9 September 20 span all ten gaps. Check packed writes, completion, per-band joint counts against direct reads of the originals, prepared decisions and publication. Compare the returned Toronto pair, identity and timestamp for each observation. Query each missing hour separately and require zero times and zero science chunk reads.
+
+For the [local retrieval comparison](../../tests/verify_regions.py), select the Toronto point and `ATL_BOX = [30, -105, 0, 0]` in north, west, south, east order. Pass `latitude=(0, 30)` and `longitude=(-105, 0)` to `select_geographic`. Use the same daylight scan and C13 pair. Check the box against inverse projection of all native centres and the original signed fields. Time opening, selection and computation separately. The interval and retrieval checks do not by themselves satisfy RATE or DRIFT.
 
 ## Reproduce the input check
 
@@ -211,6 +227,23 @@ Follow the [offline commands](runs/2026-12-30-index.md#commands) with the six pi
 3. Pass the original midpoint of G16-20240628-18 as both bounds. Check the revision, platform, group and Toronto pair. Trace data, Zarr metadata and index requests separately. Exclude a full commitment scan and per-scan source JSON reads from that open. Check the June interval and the 05:00 through 17:59 UTC gap on 28 June both at open and through xarray selection. Compute the empty point and box with zero science reads.
 4. After opening, simulate a missing, changed or neighbouring DQF_C01 chunk at (401, 2151). Check against the original flag 2 and the same in-chunk position at column 1699 with flag 0. Reject each fault. Remove a metadata object from a read and truncate a private index copy. Exercise equal keys across page boundaries separately with integer addresses.
 5. Compute C13 sum, mean, maximum and argmax together at Toronto for the three June instants. Compare with the independent point records and count physical reads. These tests establish correctness and request counts on this backend. RATE and DRIFT require a separate verified interval.
+
+## Configured store checks
+
+Use a verified local generation, a new destination and the caller's [configured store](../../README.md#copy-a-published-generation-to-a-zarr-store). Use [the transfer checks](../../tests/test_store_publication.py) on the six controls. Keep all fault injection in disposable destinations. No driver installation or live S3 access is needed for the local checks.
+
+1. Exercise interruption immediately before a real `LocalStore` chunk replacement. Check that the slot has no receipt. Restart and require all 32 fields to agree with the source, the exact chunk addresses to be present, and the old temporary objects to survive outside the generation. Reject unrelated objects and missing keys. Publish and reopen.
+2. Transfer to an empty prefix using ordinary Zarr Store operations. Compare the full key set with the original generation. Reopen using a separate read-only store, verify each group's membership, and select the exact G16-20240628-18 Toronto pair. Require index ranges, zero science chunks at open, two during computation, and no remote prefix scan during retrieval.
+3. Reject occupied and read-only destinations. Simulate a bad readback and a lost response after a data write. Require no seal and no readable publication in either failed prefix. Retain the partial objects. Test a truncated index and missing or damaged delayed chunks separately. Keep earlier published data unchanged.
+4. On an authorised S3-compatible service repeat the positive transfer and reader checks with that service's store. Confirm single-writer ownership, post-copy immutability, listing and range semantics, response-loss handling and a separately reopened reader. Record successful and retried operations, transferred bytes and time through readback and the final seal. No local test can establish those service guarantees.
+
+## Local native throughput
+
+**Deferred until near the end of the refactor.** Use [the offline benchmark](../../tests/profile_native.py) with a fresh root and all 176 expected hours of the [complete July inventory](intervals/g16-20240703-176.csv). Include every source and preserve atypical midpoints. Compare day and night without filtering. Record the slowest observed contiguous 24-hour block by mean commit time within the series, keeping all candidate hours in the overall rate. This identifies a relative maximum in the measured population. It cannot establish which part of the archive is slowest. Measure any authorised store transfer and remote retrieval separately.
+
+Start with cached originals. Charge the public call's file hashing, header inspection, layout, all fields, support statistics, catalogue, durable receipts, membership, independent source comparison, indexing and final pointer switch. Divide by the number of distinct committed scans. Report construction through preparation separately from publication. Compare the total mean with the 60 s target and 120 s ceiling. Report commit and verification distributions separately. A fast inner write alone cannot pass RATE.
+
+For DRIFT compare the first and last 24 commits in the complete series using median and linearly interpolated p95. Match independent verification rows by revision. Include memory, descriptors, object operations, bytes and retries. Do not add overlapping timers or treat process I/O counters as physical device traffic. Record settings and competing work. Keep network acquisition and sample retrieval out of the timed build. Reopen the published generation independently for point, box, empty, time boundary and reduction checks.
 
 ## Reporting
 

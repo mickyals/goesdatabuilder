@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import NamedTuple
 
 import numpy as np
@@ -320,6 +320,31 @@ def _save_catalog(path: Path, record: dict) -> str:
     return checksum
 
 
+def _check_written_chunks(keys: Path, ny: int, nx: int) -> None:
+    """Check one freshly rewritten, still uncommitted LocalStore field."""
+    expected = {f"{i}/{j}" for i in range(ny) for j in range(nx)}
+    actual = {p.relative_to(keys).as_posix() for p in keys.rglob("*") if p.is_file()}
+    if missing := expected - actual:
+        raise ValueError(f"Missing chunk {keys / min(missing)}")
+    extra = actual - expected
+    if not extra:
+        return
+    # A process exit during LocalStore replacement can leave UUID siblings.
+    # Only a known chunk with a successful rewrite can have such a sibling.
+    for key in extra:
+        match = re.fullmatch(r"([0-9]+/[0-9]+)\.[0-9a-f]{32}\.partial", key)
+        if match is None or match[1] not in expected:
+            raise ValueError(f"Unexpected object in pending slot {keys / key}")
+    # Keep the original relative addresses outside the candidate and its seal.
+    generation = keys.parents[4]
+    evidence = Path(mkdtemp(prefix=".interrupted-", dir=generation.parent))
+    for key in extra:
+        source = keys / key
+        target = evidence / source.relative_to(generation)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+
+
 def _write_slot(group: Path, slot: int, digest: str, header: _ScanHeader, grid: str) -> None:
     path, record = header.path, header.record
     with source_revision(path) as (actual, _):
@@ -340,10 +365,9 @@ def _write_slot(group: Path, slot: int, digest: str, header: _ScanHeader, grid: 
                     # physical keys even for a recorded all-zero quality field.
                     keys = group / name / "c" / str(slot)
                     _, ny, nx = stored.cdata_shape
-                    if not all((keys / str(i) / str(j)).is_file() for i in range(ny) for j in range(nx)):
-                        raise ValueError(f"Missing chunk for {name} slot {slot}")
                     if not np.array_equal(stored[slot], field.values):
                         raise ValueError(f"Packed field verification failed for {name} slot {slot}")
+                    _check_written_chunks(keys, ny, nx)
                     pair.append(field)
                 stats.update(_band_support(*pair))
 

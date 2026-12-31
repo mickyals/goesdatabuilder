@@ -13,10 +13,14 @@ from unittest.mock import patch
 
 import pandas as pd
 from xarray.backends.netCDF4_ import NetCDF4ArrayWrapper
+from zarr.core.sync import sync
+from zarr.storage import MemoryStore
 
 from goesdatabuilder import (
     GOESMetadataCatalog,
     build_time_series,
+    copy_generation,
+    open_goes,
     open_prepared_groups,
     open_published_groups,
     publish_generation,
@@ -211,3 +215,16 @@ class Prepared(unittest.TestCase):
             with open_published_groups(root) as (pinned, groups):
                 self.assertEqual(pinned, dest)
                 self.assertEqual(groups[self.group].source_sha256.values.tolist(), [self.digest])
+            with MemoryStore() as store:
+                with restored(dest / "index.bin"):
+                    with (dest / "index.bin").open("r+b") as index:
+                        damaged = bytes([index.read(1)[0] ^ 1])
+                        index.seek(0)
+                        index.write(damaged)
+                    with self.assertRaisesRegex(ValueError, "index differs"):
+                        copy_generation(root, store)
+                    self.assertTrue(sync(store.is_empty("")))
+                self.assertIs(copy_generation(root, store).store, store)
+                with open_goes(store, orbital_slot="GOES-East") as ds:
+                    self.assertEqual(ds.source_sha256.values.tolist(), [self.digest])
+                    self.assertEqual(ds.DQF_C13[0, 638, 2545].compute().item(), 0)

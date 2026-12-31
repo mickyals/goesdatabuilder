@@ -4,7 +4,7 @@ Build time series from local GOES ABI-L2-MCMIPF NetCDF files and work with them 
 
 ## Installation
 
-Use Python 3.12 or later. Collection builds and publication currently require a local POSIX filesystem.
+Use Python 3.12 or later. Build and verify on a local POSIX filesystem. You can then [copy a published generation to a Zarr Store](#copy-a-published-generation-to-a-zarr-store) and query it at its immutable prefix.
 
 ```bash
 python -m pip install .
@@ -115,6 +115,25 @@ Construction and preparation require no sample queries. New local publications a
 Publication independently checks the packed arrays, declarations, support and catalogue against the originals before switching `CURRENT.json`. Keep verified generations immutable and available to previous readers. Use a new name for a changed inventory. See the [publication protocol](goesdatabuilder-docs/refactor/GOES-refactor-framework.md#local-publication).
 
 A direct filesystem or `xr.open_zarr` read bypasses these checks and can include excluded scans. Use `open_published_groups(root)` as a context manager to inspect the pinned directory and prepared groups without orbital precedence. A single orbital view requires a common native geometry and compatible decoded quantities. Use the groups separately when those differ.
+
+### Copy a published generation to a Zarr Store
+
+Pass an open Zarr 3 `Store` rooted at a **new, empty prefix reserved for one writer**. A `StorePath` inside an existing store also works. The source is the current local indexed publication. Keep that generation unchanged while the copy runs. The caller owns the store and its credentials.
+
+```python
+from goesdatabuilder import copy_generation, open_goes, select_geographic
+
+prefix = copy_generation(root, destination)
+with open_goes(prefix, orbital_slot="GOES-East", time=slice("2024-06-28T18", "2024-06-28T18")) as east:
+    toronto = select_geographic(east[["CMI_C13", "DQF_C13"]], latitude=43.65, longitude=-79.38)
+    print(toronto.compute())
+```
+
+For S3, your storage environment supplies the configured store. Pass it directly as `destination`, or bind a new prefix with `StorePath(destination, "runs/<unique-id>")`. A later reader can use a separately configured read-only store at the same prefix. These are the store object and store path forms of [Zarr StoreLike](https://zarr.readthedocs.io/en/stable/api/zarr/storage/#zarr.storage.StoreLike). Plain paths still identify local publication roots. No cloud client, credentials or endpoint configuration is needed in GOESDataBuilder.
+
+The copy checks the local commitments and index, requires listing to reject occupied destinations, writes and reads back each object, checks index range access, and installs `verified.json` last. Budget for a full readback and many object requests. Readers use the prefix directly. They need ordinary reads and byte ranges for `index.bin`. Keep the store open through delayed computation. `open_published_groups` yields a `StorePath` for catalogue access.
+
+An empty-prefix check cannot lock a bucket. Enforce single-writer access and immutability at the destination. An interrupted transfer may leave objects. Preserve the prefix for diagnosis and use a fresh one for a retry. If the final write timed out, check the seal and reopen the original prefix before deciding to retry. No remote latest pointer, overwrite, cleanup or automatic retry is performed. Live S3 service behaviour requires a separate check on the intended backend.
 
 ### One native scan
 

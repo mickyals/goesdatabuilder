@@ -20,8 +20,32 @@ from goesdatabuilder import (
     write_native_scan,
 )
 from goesdatabuilder.abi_netcdf import _validate_source
-from goesdatabuilder.zarr_store.build_time_series import _check_plan, _compatibility
+from goesdatabuilder.zarr_store.build_time_series import _check_plan, _check_written_chunks, _compatibility
 from tests.reference import EVIDENCE, records, verified_inventory
+
+
+class PendingChunkKeys(unittest.TestCase):
+    def test_interrupted_replacement(self):
+        with tempfile.TemporaryDirectory() as work:
+            dest = Path(work) / "candidate"
+            keys = dest / "groups/grid.zarr/CMI_C01/c/0"
+            row = keys / "0"
+            row.mkdir(parents=True)
+            fragment = row / ("0." + "a" * 32 + ".partial")
+            fragment.write_bytes(b"unfinished")
+            with self.assertRaisesRegex(ValueError, "Missing chunk"):
+                _check_written_chunks(keys, 1, 1)
+            (row / "0").write_bytes(b"rewritten")
+            unknown = row / "other.partial"
+            unknown.touch()
+            with self.assertRaisesRegex(ValueError, "Unexpected object"):
+                _check_written_chunks(keys, 1, 1)
+            self.assertTrue(fragment.exists() and unknown.exists())
+            unknown.unlink()
+            _check_written_chunks(keys, 1, 1)
+            self.assertEqual(list(row.iterdir()), [row / "0"])
+            (saved,) = Path(work).glob(".interrupted-*")
+            self.assertEqual((saved / fragment.relative_to(dest)).read_bytes(), b"unfinished")
 
 
 @unittest.skipUnless(os.environ.get("M02_CACHE"), "Blocked: provide all six verified originals via M02_CACHE")

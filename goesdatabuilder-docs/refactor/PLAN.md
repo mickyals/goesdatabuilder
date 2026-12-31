@@ -1,20 +1,42 @@
 # GOESDataBuilder · Refactor plan and current handoff
 
-**30 December 2026 · M04.1 indexed local publication**
+**30 December 2026 · M04.2 configured Zarr stores · performance deferred**
 
 ## Current handoff
 
 **Agreed goal.** Turn many GOES files into a time-indexed full-disk dataset for analysis and machine learning. Store observations once on the native grid. Expose geographic selection through xarray. Transform only on request. Start with the [researcher's decision](GOES-refactor-framework.md#collection-through-time) and [full-disk admission rule](GOES-refactor-framework.md#prepared-timesteps). Reconsider any abstraction, including recent work, against its callers and the guarantee it protects.
+
+**Configured stores.** Working changes from `c42d9454db3c6ff61120726ba82f7f31d52203d6` on `refactor/native-goes-zarr`. The researcher chose [local verification followed by a copy to a new immutable prefix](GOES-refactor-framework.md#zarr-store-compatibility). Use [copy_generation](../../README.md#copy-a-published-generation-to-a-zarr-store) with the caller's configured Store or StorePath. Open that prefix directly. No cloud driver or service configuration was added. The colleague supplying S3 will carry out the live backend checks.
+
+**Recovery and reads.** All [66 tests passed](runs/2026-12-30-stores.md#environment-and-commands) without skips. A controlled exit before local chunk replacement left temporary files that the prior restart included in a receipt. The [corrected trial](runs/2026-12-30-stores.md#controlled-interruption) preserved the fragment outside the generation and published successfully. The six-source transfer retained all 28,553 keys. Four installed store classes were exercised locally. See the [store observations](runs/2026-12-30-stores.md#store-observations).
+
+**Performance deferred by the researcher.** Leave RATE and DRIFT until near the end of the refactor. Use the [full 176-hour July series](REAL-DATA.md#local-native-throughput) in a fresh root then. The [first pilot stopped](runs/2026-12-30-rate.md#deferred-interval) after 11 of 24 receipts. It was never published. No repeat or week run started. The six-control timings are preliminary. The [last completed ledger](runs/2026-12-30-index.csv) retains 18 passes and eight unrun cases. The [September gap control](runs/2026-12-30-intervals.md#what-a-gap-looks-like) remains separate.
+
+### Start here
+
+Read [AGENTS.md](../../AGENTS.md), the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Check the live branch, HEAD and local changes. Use the [current environment and tests](runs/2026-12-30-stores.md#environment-and-commands). The next implementation scope remains with the researcher.
+
+## Previous handoff · Interval inputs and local gap trial
+
+**Scope.** Working changes from `c42d9454db3c6ff61120726ba82f7f31d52203d6` on `refactor/native-goes-zarr`. The [two 176-hour GOES-East inventories](REAL-DATA.md#hourly-interval-caches) cover July and September 2024. Keep the originals under `~/.cache/goesdatabuilder/m042/` separate from the six earlier controls. The production package and existing publications are unchanged.
+
+**Verified inputs.** All 342 original files are cached and [both plans passed](runs/2026-12-30-intervals.md#offline-checks). July had 176 observations. September had 166 observations and ten archive gaps. All 16 interrupted transfers completed against the same source validators. Only the 24-hour September subset was built and published.
+
+**Local observations.** The [September trial](runs/2026-12-30-intervals.md#what-a-gap-looks-like) spans all ten absent archive hours. Fourteen scans were prepared and published to a private root. The ten empty queries read no science chunks. The 00:35 observation on 9 September was retained with missing Toronto C13 and flag 0. Two apparent gaps in older CSVs were extraction failures. The [Toronto and Atlantic comparison](runs/2026-12-30-intervals.md#toronto-and-the-atlantic) used two and 80 science chunks respectively on G16-20240628-18.
+
+**Next work.** The researcher wants [Zarr store compatibility](GOES-refactor-framework.md#zarr-store-compatibility) with priority for object storage and S3. Current publication and measurements are local POSIX only. Check recovery and publication against each backend's actual operations, including the local temporary-object failure. Keep construction, verification, publication and retrieval separate. Establish a measured slow interval and matched 24-hour and 168-hour runs before evaluating RATE and DRIFT. The [ledger](runs/2026-12-30-index.csv) retains 18 passes and eight unrun cases.
+
+### Interval checkout instructions
+
+Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [interval commands](runs/2026-12-30-intervals.md#offline-checks) and [six-source commands](runs/2026-12-30-index.md#commands). Commands in older records refer to their own revisions.
+
+## Previous handoff · M04.1
 
 **M04.1 · Working tree on `refactor/native-goes-zarr` from `c569257c02cc6d62b0befbbf35b9a562e84fc64b`.** The [indexed publication](GOES-refactor-framework.md#indexed-publication) separates building and preparing native scans from sample retrieval. The local publisher captures digests during its existing checks, independently verifies the originals and seals one index with the generation. A [time slice at open](../../README.md#select-a-native-region-through-time) limits the selected scans before building the lazy arrays. The reader verifies the encoded objects it uses, including delayed reads. Format 1 keeps its full preflight.
 
 **Local checks.** The [six original scans](goes16-point-checks.csv) produced 192 field writes and zero on replay. All 59 tests passed across four batches. The independent packed and decoded audit matched 5,648,596,992 codes and masks across all six originals. Two readers retained their previous generation through the retried switch. Compared with the previous six-scan generation, only `index.bin` and `verified.json` differed. The exact G16-20240628-18 midpoint open read 217,890 Zarr bytes and 118,584 index bytes, plus the pointer and seal. Computing the Toronto C13 pair used two science chunks. Computing an empty point or box used none. Substituting the neighbouring DQF_C01 chunk would turn 2 into 0. It now fails verification. See the [run record](runs/2026-12-30-index.md), [controls](runs/2026-12-30-index.md#failures-and-controls) and [protocol](REAL-DATA.md#indexed-publication-checks).
 
 **Next discussion.** The [ledger](runs/2026-12-30-index.csv) retains 18 passes and eight unrun cases. Agree on the longer verified interval, backend and measurement boundaries before RATE and DRIFT. Report construction, verification, opening, retrieval and reductions separately. The local request counts establish neither archive throughput nor remote performance. No production switch, sampling policy, YAML interface, sharding or codec comparison was part of this trial.
-
-### Start here
-
-Check [AGENTS.md](../../AGENTS.md), the live branch, HEAD and changes. Read the [research commandments](../research-commandments.md), [engineering principles](../engineering.md), [framework](GOES-refactor-framework.md), [real-data protocol](REAL-DATA.md) and [acceptance template](acceptance.csv). Use the [current commands](runs/2026-12-30-index.md#commands). Commands in older records refer to their own revisions.
 
 ## Previous handoff · M03.5
 
@@ -245,7 +267,7 @@ Use a fresh run record for each comparison. The table gives entry conditions and
 | M02 · Six scans | Plan compatible groups and slots. Check prepared eligibility and tie publication to committed data and catalogue records. | CATALOG, GROUP, PREPARED, RESUME and PUBLISH. Reverse discovery order after a failure. Replay must rewrite zero completed fields. |
 | M03 · Queries | Select time intervals within compatible groups. Retrieve a series and geographic box across both grids. | SERIES, BOX, DOMAIN and READS. Check time, identity, values, centres, inclusion masks and transferred bytes. |
 | M03.5 · Consolidation | Retire duplicate paths and make representation invariants explicit. | Preserve historical reads, source fidelity, recovery, verification and selection. Check optional geometry independently. |
-| M04 · Throughput | Freeze an additional real interval from the same catalogue and use authorised scratch destinations. | RATE and DRIFT. Matched 24-hour pilot and 168-hour measurement, including day and night. The six references cannot stand in for a time series. |
+| M04 · Throughput | Deferred until near the end of the refactor. Use fresh scratch destinations and the frozen July series. | RATE and DRIFT over 176 expected hours, including day and night. Compare the first and last 24 hours. |
 | Derived work | Characterise quality and geometry early. Require a policy decision before changing published results. Test both input formats once M01 exists. | DQF-01, DQF-02, GRID-01, EQUIV-01, STAT-01 and PAIR-01. Hold the choice of contributors fixed when claiming equivalence. |
 
 **Compatibility and rollback.** Keep historical geographic stores readable through xarray. Reproduce their old configuration and writer at `e803ccf`. Use a separate native destination. Verify the previous generation remains readable after a failed pilot. Publish to production only after approval. If a candidate breaks equivalence, leave it unpublished, return readers to the last accepted generation and retain the failing evidence.

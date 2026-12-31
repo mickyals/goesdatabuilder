@@ -1,4 +1,4 @@
-"""Time and integrity indexes for an immutable local publication.
+"""Time and integrity indexes for an immutable publication.
 
 The pointer pins the root of one file. Each parent records the byte offset,
 length and SHA-256 of each child. A query checks only the pages on its paths.
@@ -18,8 +18,9 @@ from typing import BinaryIO
 import numpy as np
 import pandas as pd
 from zarr.abc.buffer import Buffer, BufferPrototype
-from zarr.abc.store import ByteRequest
-from zarr.storage import LocalStore
+from zarr.abc.store import ByteRequest, RangeByteRequest, Store
+from zarr.core.sync import sync
+from zarr.storage import LocalStore, StorePath
 
 from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, VALID_ORBITAL_SLOTS
 
@@ -27,6 +28,7 @@ from goesdatabuilder.abi_netcdf import NATIVE_FIELDS, VALID_ORBITAL_SLOTS
 _TIME = struct.Struct("<q32s32sQ3s")
 _PAGE = 128
 _EAST_SWITCH = np.datetime64("2025-04-07T15:10:00", "ns")
+type Location = Path | StorePath
 
 
 def east_platform(time: np.datetime64 | np.ndarray) -> np.ndarray:
@@ -44,13 +46,23 @@ def _append(stream: BinaryIO, data: bytes) -> tuple[int, int, str]:
     return start, len(data), hashlib.sha256(data).hexdigest()
 
 
-def _read(path: Path, ref: list) -> bytes:
-    offset, size, expected = ref
+def _local_range(path: Path, offset: int, size: int) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ValueError("Missing publication index")
     with path.open("rb") as stream:
         stream.seek(offset)
-        data = stream.read(size)
+        return stream.read(size)
+
+
+async def _read(path: Location, ref: list) -> bytes:
+    offset, size, expected = ref
+    if isinstance(path, Path):
+        data = await asyncio.to_thread(_local_range, path, offset, size)
+    else:
+        value = await path.get(byte_range=RangeByteRequest(offset, offset + size))
+        if value is None:
+            raise ValueError("Missing publication index")
+        data = value.to_bytes()
     if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"Damaged publication index at offset {offset}")
     return data
@@ -69,26 +81,48 @@ def _table(stream: BinaryIO, rows: Iterable[tuple], *, temporal: bool = False) -
     return height, pages[0][2] if pages else None
 
 
-def entries(
-    path: Path, table: list, lower: int | str | None = None, upper: int | str | None = None, *, temporal: bool = False
-) -> Iterator:
+async def _entries(
+    path: Location,
+    table: list,
+    lower: int | str | None = None,
+    upper: int | str | None = None,
+    *,
+    temporal: bool = False,
+) -> AsyncIterator:
     """Visit the pages overlapping a closed key range, in order."""
     height, ref = table
     if ref is None:
         return
-    data = _read(path, ref)
+    data = await _read(path, ref)
     if height:
         for first, last, child in json.loads(data):
             if (lower is None or lower <= last) and (upper is None or first <= upper):
-                yield from entries(path, [height - 1, child], lower, upper, temporal=temporal)
+                async for row in _entries(path, [height - 1, child], lower, upper, temporal=temporal):
+                    yield row
     else:
         for row in _TIME.iter_unpack(data) if temporal else json.loads(data):
             if (lower is None or lower <= row[0]) and (upper is None or row[0] <= upper):
                 yield row
 
 
-def _lookup(path: Path, table: list, key: int | str) -> list | str:
-    row = next(entries(path, table, key, key), None)
+def entries(
+    path: Location,
+    table: list,
+    lower: int | str | None = None,
+    upper: int | str | None = None,
+    *,
+    temporal: bool = False,
+) -> Iterator:
+    """Collect just the requested rows for the synchronous xarray opener."""
+
+    async def selected() -> list:
+        return [row async for row in _entries(path, table, lower, upper, temporal=temporal)]
+
+    yield from sync(selected())
+
+
+async def _lookup(path: Location, table: list, key: int | str) -> list | str:
+    row = await anext(_entries(path, table, key, key), None)
     if row is None:
         raise ValueError(f"Missing publication index entry for {key}")
     return row[1]
@@ -121,7 +155,7 @@ class IndexWriter:
             pages[name] = (width, _append(self.stream, data))
         self.proofs[group].append(_append(self.stream, _encode(pages)))
 
-    def finish(self, plan: dict, decisions: dict, headers: dict, prepared_sha256: str) -> tuple:
+    def finish(self, plan: dict, decisions: dict, orbits: dict, prepared_sha256: str) -> tuple:
         """Bind the verified layout, decisions and ordered time addresses to one root."""
         metadata = defaultdict(dict)
         for key, digest in self.layout.items():
@@ -140,7 +174,7 @@ class IndexWriter:
                 positions.append((slot, (digest, eligible, self.proofs[group][slot])))
                 if not eligible:
                     continue
-                orbit = headers[digest].record["global_attrs"].get("orbital_slot")
+                orbit = orbits[digest]
                 if orbit not in VALID_ORBITAL_SLOTS:
                     unknown = True
                     continue
@@ -171,25 +205,58 @@ class IndexWriter:
         return _append(self.stream, _encode(root))
 
 
-def read_index(dest: Path, record: dict) -> dict:
+def read_index(dest: Location, record: dict) -> dict:
     """Verify the root before interpreting any locations or slice bounds."""
-    root = json.loads(_read(dest / "index.bin", record["index"]))
+    root = json.loads(sync(_read(dest / "index.bin", record["index"])))
     if root["prepared_sha256"] != record["prepared_sha256"]:
         raise ValueError("Publication index refers to another prepared inventory")
     return root
 
 
-class VerifiedStore(LocalStore):
+class VerifiedStore(Store):
     """Read only pinned keys and validate the same encoded buffers passed to Zarr.
 
     Every science chunk must exist, including all-zero flags. An absent
     metadata chunk is allowed only if it was absent at publication.
     """
 
-    def __init__(self, dest: Path, index: dict, group: str) -> None:
-        super().__init__(dest / "groups" / f"{group}.zarr", read_only=True)
+    supports_writes = False
+    supports_deletes = False
+    supports_listing = True
+
+    def __init__(self, dest: Location, index: dict, group: str) -> None:
+        super().__init__(read_only=True)
+        directory = dest / "groups" / f"{group}.zarr"
+        self.directory = StorePath(LocalStore(directory, read_only=True)) if isinstance(directory, Path) else directory
         self.index_path = dest / "index.bin"
-        self.info = json.loads(_read(self.index_path, _lookup(self.index_path, index["groups"], group)))
+        ref = sync(_lookup(self.index_path, index["groups"], group))
+        self.info = json.loads(sync(_read(self.index_path, ref)))
+
+    def __eq__(self, other: object) -> bool:
+        """Do not share Dask keys across different pinned views."""
+        return self is other
+
+    async def set(self, key: str, value: Buffer) -> None:
+        """Refuse writes even on a writable backing store."""
+        raise ValueError("Read-only publication")
+
+    async def delete(self, key: str) -> None:
+        """Never remove an object from a publication."""
+        raise ValueError("Read-only publication")
+
+    async def exists(self, key: str) -> bool:
+        """Check existence through the pinned namespace."""
+        return await (self.directory / key).exists()
+
+    def list(self) -> AsyncIterator[str]:
+        """List keys relative to this group only."""
+        return self.list_prefix("")
+
+    async def list_prefix(self, prefix: str) -> AsyncIterator[str]:
+        """Restrict explicit listings to the selected group."""
+        base = self.directory.path + "/" if self.directory.path else ""
+        async for key in self.directory.store.list_prefix(base + prefix):
+            yield key.removeprefix(base)
 
     async def list_dir(self, prefix: str) -> AsyncIterator[str]:
         """Resolve the fixed set of dataset variables without filesystem discovery."""
@@ -200,7 +267,10 @@ class VerifiedStore(LocalStore):
                 yield key.split("/")[0]
         yield "zarr.json"
 
-    def _verify(self, key: str, value: Buffer | None, byte_range: ByteRequest | None) -> Buffer | None:
+    async def get(
+        self, key: str, prototype: BufferPrototype | None = None, byte_range: ByteRequest | None = None
+    ) -> Buffer | None:
+        """Authenticate the exact buffer consumed by Zarr, including delayed reads."""
         name, _, suffix = key.partition("/")
         if byte_range is not None:
             raise ValueError("Verification requires a whole unsharded object")
@@ -208,32 +278,21 @@ class VerifiedStore(LocalStore):
             expected = self.info["headers"].get(key)
         elif name in NATIVE_FIELDS and suffix.startswith("c/"):
             _, slot, row, col = suffix.split("/")
-            position = _lookup(self.index_path, self.info["positions"], int(slot))
-            width, field = json.loads(_read(self.index_path, position[2]))[name]
+            position = await _lookup(self.index_path, self.info["positions"], int(slot))
+            width, field = json.loads(await _read(self.index_path, position[2]))[name]
             if not 0 <= int(col) < width or int(row) < 0:
                 raise ValueError(f"Invalid chunk address {key}")
             offset = 32 * (int(row) * width + int(col))
-            expected = _read(self.index_path, field)[offset : offset + 32].hex()
+            expected = (await _read(self.index_path, field))[offset : offset + 32].hex()
         else:
-            row = next(entries(self.index_path, self.info["metadata"], key, key), None)
+            row = await anext(_entries(self.index_path, self.info["metadata"], key, key), None)
             expected = row[1] if row else None
+        value = await (self.directory / key).get(prototype)
         if value is None and expected is None:
             return None
         if value is None or hashlib.sha256(value.to_bytes()).hexdigest() != expected:
             raise ValueError(f"Missing or changed published object {key}")
         return value
-
-    def get_sync(
-        self, key: str, *, prototype: BufferPrototype | None = None, byte_range: ByteRequest | None = None
-    ) -> Buffer | None:
-        """Check synchronous reads from the Zarr codec pipeline."""
-        return self._verify(key, super().get_sync(key, prototype=prototype, byte_range=byte_range), byte_range)
-
-    async def get(
-        self, key: str, prototype: BufferPrototype | None = None, byte_range: ByteRequest | None = None
-    ) -> Buffer | None:
-        """Run file access and digest verification together outside the event loop."""
-        return await asyncio.to_thread(self.get_sync, key, prototype=prototype, byte_range=byte_range)
 
     async def get_partial_values(
         self, prototype: BufferPrototype, key_ranges: Iterable[tuple[str, ByteRequest | None]]

@@ -297,10 +297,12 @@ A mean of paired differences uses only column 4501 and gives **5.65289 K**. Subt
 | M01 · One scan | Verify G16-20240628-18, write 16 CMI and 16 DQF arrays, reopen in plain xarray, check codes and navigation independently. | Keep legacy reads working. Skip the regridder and geographic mesh. |
 | M02 · Six scans | Verify grouping, catalogue round trip, the 16-pair rule for prepared data, conflict handling, interruption and replay. | Only verified complete slots can be published. Preserve native gaps and missingness. |
 | M03 · Queries | Check observation-time intervals, point series and box masks. Inspect transferred ranges and bytes for these reads. | Correct output alone cannot establish efficient access. |
-| M04 · Throughput | Compare matched 24-hour runs and then 168 consecutive hours including a slow interval, day and night. | Require real backend evidence before forecasting archive cost. |
+| M04 · Throughput | Near the end of the refactor, measure the full 176-hour July series, including day and night. | Require real backend evidence before forecasting archive cost. |
 | Derived product | Resolve categorical rules, invalid contributors, same-shape grids and cached weights. Reproduce a labelled derived output. | Keep historic data available. Choose any replacement policy explicitly. |
 
 ### Measure before tuning
+
+**30 December 2026 · Researcher decision.** Defer RATE and DRIFT until near the end of the refactor. Use the full [176-hour July inventory](REAL-DATA.md#hourly-interval-caches) in place of the proposed pilot and 168-hour sequence. Retain the September series as a separate control for missing hours. No partial run establishes sustained performance.
 
 The six reference files use 226 × 226 NetCDF chunks. A candidate 452 × 452 inner chunk covers four source chunks and fits 12 times on each 5,424-pixel axis. Test one spatial shard per timestamp and field. Compare the same inputs, semantics, worker count and backend while changing one factor.
 
@@ -415,6 +417,20 @@ Configuration no longer supplies band declarations, orbital routing or append po
 For G16-20240628-18 the temporal lookup gives physical position 1. At Toronto, the native row and column (638, 2545) select chunk (1, 1, 5) in both C13 arrays. At (401, 2151), a missing DQF_C01 chunk could otherwise appear as a genuine zero in place of 2. See the [fault controls](REAL-DATA.md#indexed-publication-checks).
 
 **Costs and limits.** With fixed page capacity the temporal search costs O(log N + K) for N records and K matches. Opening the complete coordinate costs at least O(N). Account separately for group headers, metadata, integrity paths, decoding, array construction and requested pixels. A reduction over K scans must inspect its input unless a suitable aggregate already exists. No such aggregate is stored. An empty interval has no science input. Publication is a whole-generation operation. The indexed reader checks objects used by a request. A direct CSV or filesystem read is outside the checked Zarr path. An independent full audit remains necessary to detect damage to unrequested objects.
+
+### Zarr store compatibility
+
+**30 December 2026 · Researcher decision.** Build and verify with the [local POSIX protocol](#local-publication), then [copy one sealed generation](../../README.md#copy-a-published-generation-to-a-zarr-store) to an exclusive, fresh prefix. The caller supplies a configured Zarr Store or StorePath, including for S3. Keep storage credentials and driver selection with the caller. A local publication root resolves its pointer once. A supplied store identifies one immutable generation directly.
+
+**Copy contract.** Recheck the prepared digest, slot receipts, catalogue and complete publication index locally. Reconstruct the index in original slot order using the sealed orbital declarations. Copy the recorded metadata, all physical slots including exclusions, catalogue, receipts, manifest, preparation record and index. Require byte equality after each write and a successful checked index range read. Install the verification record last. A failed data transfer cannot advertise a generation. A lost response after the last write is ambiguous. Preserve the prefix and inspect its record before retrying. Require an exclusive writer and immutable published objects from the destination owner. An emptiness check provides no distributed lock.
+
+**Read contract.** The same verified Zarr view reads the indexed local or supplied generation. Check requested index ranges against their parents and whole encoded objects against their own digests before decoding. Preserve the original physical coordinates and prepared selection, including delayed reads. Expose a pinned StorePath for direct catalogue access. The caller retains ownership of the backing store. The local historical format 1 path remains unchanged. Live S3 operation remains unverified.
+
+Separate the responsibilities of the store from those of the collection. Read and write Zarr objects using the backend's supported operations. Decide how to coordinate writers, bind an immutable generation and switch readers using the capabilities available at that destination. Read-only stores can serve existing generations. If a destination cannot provide safe publication, report that limitation before advertising a candidate. A local path, directory listing, lock, rename, file descriptor or temporary suffix cannot define completion for every store.
+
+**Recovery control.** The installed Zarr 3.5.0 `LocalStore` writes through a temporary filename ending in `.partial` before replacement. An abrupt exit can leave that file beside a chunk. Check a pending slot against its exact expected keys before committing it. Preserve evidence of unexpected objects and never sweep a published prefix by suffix. On object stores, exercise interrupted uploads, failed or ambiguous writes, retries and competing publication attempts using the backend's actual failure modes. Require the last verified generation to stay readable, including delayed reads. Keep physical layout and request counts separate for each backend.
+
+**Enforcement.** Repeat STORE, RESUME, PREPARED, PUBLISH and READS with the applicable operations on each backend. Record local RATE and DRIFT separately from transfer, readback and remote retrieval. Keep sample retrieval independent of construction. Revisit the integrity layout for range or shard access before adopting either.
 
 ### Evidence and provenance
 

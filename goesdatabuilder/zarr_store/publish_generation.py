@@ -11,6 +11,9 @@ from tempfile import TemporaryDirectory
 import netCDF4
 import numpy as np
 import xarray as xr
+from zarr.abc.store import Store
+from zarr.core.sync import sync
+from zarr.storage import StorePath
 
 from goesdatabuilder.abi_netcdf import (
     BRIGHTNESS_TEMP_BANDS,
@@ -31,7 +34,7 @@ from .build_time_series import (
     _sync,
     _write_json,
 )
-from .publication_index import IndexWriter, read_index
+from .publication_index import IndexWriter, Location, read_index
 from .write_scan import _rename_time
 
 
@@ -54,8 +57,35 @@ def _record(dest: Path) -> dict:
     return {"format": 1, "generation": dest.name, "prepared_sha256": hashlib.sha256(index.read_bytes()).hexdigest()}
 
 
-def _current(root: Path) -> tuple[Path, dict | None]:
-    """Read the pointer exactly once. Subsequent opens use only this physical path."""
+type Publication = str | Path | Store | StorePath
+
+
+def _store_path(store: Store | StorePath) -> StorePath:
+    """Keep the caller's configured backend and optional prefix intact."""
+    if isinstance(store, StorePath):
+        return store
+    if isinstance(store, Store):
+        return StorePath(store)
+    raise TypeError("Supply a configured Zarr Store or StorePath")
+
+
+def _current(root: Publication) -> tuple[Location, dict | None]:
+    """Pin either a sealed Store prefix or one local pointer resolution."""
+    if not isinstance(root, str | Path) or "://" in str(root):
+        dest = _store_path(root)
+        seal = sync((dest / "verified.json").get())
+        if seal is None:
+            raise ValueError("No sealed generation at this Store prefix")
+        record = json.loads(seal.to_bytes())
+        if (
+            not isinstance(record, dict)
+            or record.get("format") != 2
+            or "index" not in record
+            or "prepared_sha256" not in record
+        ):
+            raise ValueError("Expected a format 2 Store publication")
+        return dest, read_index(dest, record)
+    root = Path(root).absolute()
     path = root / "CURRENT.json"
     if path.is_symlink() or not path.is_file():
         raise ValueError("No published collection")
@@ -176,7 +206,8 @@ def publish_generation(root: str | Path, generation: str, *, sources: Inventory)
             manifest, receipts, _ = _preflight(dest, plan, index=writer)
             decisions = _check_membership(dest, manifest, receipts)
             if writer is not None:
-                reference = writer.finish(plan, decisions, headers, prepared["prepared_sha256"])
+                orbits = {key: h.record["global_attrs"].get("orbital_slot") for key, h in headers.items()}
+                reference = writer.finish(plan, decisions, orbits, prepared["prepared_sha256"])
                 record = dict(prepared, format=2, index=list(reference))
         index = dest / "index.bin"
         if existing is not None:
