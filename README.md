@@ -1,442 +1,86 @@
-# GOES Data Builder
+# GOESDataBuilder
 
-A Python package for processing GOES ABI L2+ Multi-Cloud (MCMIP) data from raw NetCDF files to CF-compliant Zarr V3 stores with metadata cataloging, Delaunay-based regridding, and pipeline orchestration.
+Build a time series from GOES Advanced Baseline Imager (ABI) full-disk NetCDF files and read it with xarray. GOESDataBuilder keeps the satellite’s original grid, packed measurements, quality flags and observation times in Zarr. You can follow a pixel back to its source file or estimate a value at a geographic target.
 
-## Overview
+**[Getting started with GOESDataBuilder](notebooks/01_native_goes.ipynb)** walks through three GOES-16 scans. It includes source links, a check against the original Toronto pixel, and maps of Toronto, the Atlantic and the full disk. Run the notebook with [tutorial_maps.py](notebooks/tutorial_maps.py) beside it.
 
-GOES Data Builder provides a pipeline for transforming raw geostationary-projected GOES ABI NetCDF files into analysis-ready Zarr stores with CF-compliant metadata, provenance tracking, and quality control. The pipeline handles coordinate transformation from geostationary fixed grid (x/y radians) to regular lat/lon, with extended DQF flags that track interpolation artifacts.
+## How it works
 
-### Key Features
-
-- **Pipeline orchestration** with checkpointing, error recovery, retry logic, and data-driven region detection (`GOESPipelineOrchestrator`)
-- **CF-compliant Zarr V3 storage** with region groups, band arrays, cached validation, and provenance attributes (`GOESZarrStore`)
-- **Delaunay regridding** with barycentric interpolation and cached weights (~1s load vs ~40min compute) (`GeostationaryRegridder`)
-- **Sequential metadata cataloging** with validation and CSV persistence (`GOESMetadataCatalog`)
-- **Extended DQF flags** 0-6 tracking original quality, interpolation artifacts, and NaN sources
-- **Dask integration** for lazy observation loading and parallel regridding across time
-- **YAML configuration** with environment variable expansion and user-defined compression presets
-- **Multiple storage backends** via ZarrStoreBuilder: local, memory, zip, fsspec (S3/GCS/Azure), object
-- **Single orbital slot per run** with automatic region detection from loaded data
-
-## Architecture
-
-```
-Raw NetCDF Files
-       |
-       v
-GOESMetadataCatalog ---- scan, validate, extract metadata to CSV
-       |
-       v
-GOESMultiCloudObservation ---- lazy xarray Dataset, multi-file, per-band CMI/DQF access
-       |
-       v
-GeostationaryRegridder ---- Delaunay triangulation, barycentric weights, DQF propagation
-       |
-       v
-GOESZarrStore ---- CF-compliant Zarr V3 with region groups, band arrays, provenance
+```text
+ABI-L2-MCMIPF NetCDF files
+    ├── inspect     → catalogue of observations, bands and quality
+    └── build       → native Zarr groups and a decision for each scan
+        └── publish → verified generation
+            └── open_goes → xarray time series on the satellite grid
+                ├── select_geographic → original centres and flags
+                └── interpolate       → estimates on a requested local grid
 ```
 
-Each pipeline run processes one orbital slot (GOES-East, GOES-West, etc.) because each satellite has a different sub-satellite longitude, producing different geostationary projections and Delaunay triangulations. The orchestrator auto-detects the orbital slot from the loaded data and validates it against the store config.
-
-### Core Components
-
-**Data Access Layer** (`goesdatabuilder.data.goes`)
-
-- `GOESMultiCloudObservation`: Lazy xarray interface for GOES MCMIP NetCDF files with per-band `get_cmi(band)` / `get_dqf(band)` accessors and promoted metadata attributes
-- `GOESMetadataCatalog`: Sequential file scanning with validation, band statistics extraction, and CSV persistence
-- `multicloudconstants`: Central definitions for band metadata (`DEFAULT_BAND_METADATA`, `REFLECTANCE_BANDS`, `BRIGHTNESS_TEMP_BANDS`, `BANDS`), DQF flags (`DQF_FLAGS`, named constants 0-6), region names (`REGIONS`), filename patterns, and validation sets
-
-**Processing Layer** (`goesdatabuilder.regrid`)
-
-- `GeostationaryRegridder`: Geostationary to lat/lon regridding using Delaunay triangulation with barycentric interpolation, cached weight arrays, DQF classification logic, and diagnostic maps
-
-**Utilities** (`goesdatabuilder.utils`)
-
-- `grid_utils`: Antimeridian-safe `build_longitude_array`, `is_antimeridian_crossing` detection, and `validate_longitude_monotonic` (checks in 0-360 space for crossing grids)
-
-**Storage Layer** (`goesdatabuilder.store`)
-
-- `ZarrStoreBuilder`: Configuration-driven Zarr V3 store builder supporting local, memory, zip, fsspec, and object backends with user-defined compression presets (`default`, `secondary`, custom), env var expansion in store paths, and context manager support
-- `GOESZarrStore`: GOES-specific subclass with region/band hierarchy, CF attributes from `multicloudconstants`, per-region shape/band caches for fast append validation, append workflows (`append_observation`, `append_batch`), and `finalize_dataset`
-
-**Orchestration Layer** (`goesdatabuilder.pipelines`)
-
-- `GOESPipelineOrchestrator`: Coordinates all components with data-driven region detection, checkpointing, error recovery with cross-call retry limits, progress tracking, and optional Dask client management
+Each selected Cloud and Moisture Imagery (CMI) band travels with its own Data Quality Flag (DQF). A flag can survive a missing measurement. Missing hours remain absent. Interpolation is an explicit analysis step.
 
 ## Installation
 
-### Prerequisites
-
-- Python 3.11+
-- Sufficient disk space for data and regridding weight cache
-
-### Setup
+From a checkout, use Python 3.12 or later. Building and publishing require a local POSIX filesystem. Install the YAML extra for the command line.
 
 ```bash
-git clone https://github.com/mickyals/goesdatabuilder.git
-cd goesdatabuilder
-
-conda create -n goesdatabuilder python=3.13
-conda activate goesdatabuilder
-
-pip install -e .
+python -m pip install '.[yaml]'
+python -m goesdatabuilder --help
 ```
 
-### Verify
+For the Python API alone, install with `python -m pip install .`. For the tutorial, also install `jupyterlab` and launch `python -m jupyter lab notebooks/01_native_goes.ipynb`.
 
-```python
-from goesdatabuilder.data.goes.multicloud import GOESMultiCloudObservation
-from goesdatabuilder.regrid.geostationary import GeostationaryRegridder
-from goesdatabuilder.store.datasets import GOESZarrStore
-print("GOES Data Builder installed successfully!")
-```
+## Build a collection
 
-## Quick Start
+Pass a [list of local files](goesdatabuilder-docs/storage.md#build-from-a-list) in Python or use the YAML workflow below. Each distinct scan retains its observation time, including multiple scans in the same hour. Use [labelled inputs](goesdatabuilder-docs/observation_catalog.md#keep-original-provider-keys) for original provider keys and known gaps. Choose [hourly or four-hourly samples](goesdatabuilder-docs/analysis.md#sample-by-utc-hour) when reading.
 
-### Pipeline Usage
+### Build from YAML
 
-```python
-from goesdatabuilder.pipelines import GOESPipelineOrchestrator
-
-pipeline = GOESPipelineOrchestrator.from_configs(
-    obs_config='./configs/data/goesmulticloudnc.yaml',
-    store_config='./configs/store/goesmulticloudzarr.yaml',
-    pipeline_config='./configs/pipeline/goespipeline.yaml'
-)
-
-# Region is auto-detected from loaded data's orbital_slot
-pipeline.initialize_all(
-    store_path='./output/goes_data.zarr',
-    overwrite=True,
-    use_catalog=True,
-    use_dask_client=False
-)
-
-pipeline.process_all(show_progress=True, continue_on_error=True)
-pipeline.retry_failed()
-pipeline.finalize()
-pipeline.print_summary()
-```
-
-### Multi-Region Processing
-
-Each pipeline run processes one orbital slot. To process multiple regions into the same Zarr store, run once per slot with the appropriate catalog filter:
-
-```yaml
-# pipeline_east.yaml
-catalog:
-  orbital_slot: "GOES-East"
-```
-
-```yaml
-# pipeline_west.yaml
-catalog:
-  orbital_slot: "GOES-West"
-```
-
-```python
-for config in ['pipeline_east.yaml', 'pipeline_west.yaml']:
-    pipeline = GOESPipelineOrchestrator.from_configs(
-        obs_config='configs/data/goesmulticloudnc.yaml',
-        store_config='configs/store/goesmulticloudzarr.yaml',
-        pipeline_config=config,
-    )
-    pipeline.initialize_all(store_path='./output/goes_data.zarr', overwrite=False)
-    pipeline.process_all()
-    pipeline.finalize()
-```
-
-The second run uses `overwrite=False`, preserving the first region while adding the second.
-
-### Step-by-Step
-
-```python
-from goesdatabuilder.pipelines import GOESPipelineOrchestrator
-
-pipeline = GOESPipelineOrchestrator(
-    obs_config='./configs/data/goesmulticloudnc.yaml',
-    store_config='./configs/store/goesmulticloudzarr.yaml'
-)
-
-catalog = pipeline.initialize_catalog()
-observation = pipeline.initialize_observation()
-regridder = pipeline.initialize_regridder()
-store = pipeline.initialize_store('./output/goes.zarr')
-
-pipeline.process_time_range(
-    start_time='2024-01-01T00:00:00',
-    end_time='2024-01-01T23:59:59',
-    show_progress=True
-)
-
-if pipeline.failed_count > 0:
-    pipeline.retry_failed()
-
-pipeline.finalize()
-```
-
-### Individual Components
-
-```python
-from goesdatabuilder.data.goes.multicloud import GOESMultiCloudObservation
-from goesdatabuilder.regrid.geostationary import GeostationaryRegridder
-from goesdatabuilder.store.datasets import GOESZarrStore
-
-# Load data
-obs = GOESMultiCloudObservation(config)
-
-# Initialize regridder with weight caching
-regridder = GeostationaryRegridder(
-    source_x=obs.x.values,
-    source_y=obs.y.values,
-    projection=obs.satellite_projection,
-    target_resolution=0.02,
-    weights_dir='./weights/GOES-East/',
-    load_cached=True
-)
-
-# Initialize store
-store = GOESZarrStore('./configs/store/goesmulticloudzarr.yaml')
-store.initialize_store('./output/goes_data.zarr')
-store.initialize_region(
-    region='GOES-East',
-    lat=regridder.target_lat,
-    lon=regridder.target_lon,
-    bands=list(range(1, 17)),
-    include_dqf=True,
-    regridder=regridder
-)
-
-# Process observations
-for t in range(len(obs.time)):
-    cmi_data = {}
-    dqf_data = {}
-    for band in range(1, 17):
-        cmi_2d = obs.get_cmi(band).isel(time=t)
-        dqf_2d = obs.get_dqf(band).isel(time=t)
-        cmi_data[band] = regridder.regrid(cmi_2d).values
-        dqf_data[band] = regridder.regrid_dqf(dqf_2d).values
-
-    timestamp = obs.time.isel(time=t).values
-    platform_id = str(obs.isel_time(t)['platform_id'].values)
-
-    store.append_observation(
-        region='GOES-East',
-        timestamp=timestamp,
-        platform_id=platform_id,
-        cmi_data=cmi_data,
-        dqf_data=dqf_data
-    )
-
-store.finalize_dataset()
-store.close_store()
-```
-
-Or using the regridder's convenience method:
-
-```python
-for t in range(len(obs.time)):
-    obs_dict = regridder.regrid_to_observation_dict(obs, time_idx=t, bands=list(range(1, 17)))
-    store.append_observation('GOES-East', **obs_dict)
-
-store.finalize_dataset()
-store.close_store()
-```
-
-## Project Structure
-
-```
-goesdatabuilder/
-├── goesdatabuilder/
-│   ├── __init__.py
-│   ├── data/
-│   │   ├── __init__.py
-│   │   └── goes/
-│   │       ├── __init__.py
-│   │       ├── multicloud.py              # GOESMultiCloudObservation
-│   │       ├── multicloudcatalog.py       # GOESMetadataCatalog
-│   │       └── multicloudconstants.py     # Band metadata, DQF flags, validation sets
-│   ├── regrid/
-│   │   ├── __init__.py
-│   │   └── geostationary.py               # GeostationaryRegridder
-│   ├── store/
-│   │   ├── __init__.py
-│   │   ├── zarrstore.py                   # ZarrStoreBuilder (base)
-│   │   └── datasets/
-│   │       ├── __init__.py
-│   │       └── goesmulticloudzarr.py      # GOESZarrStore
-│   ├── pipelines/
-│   │   ├── __init__.py
-│   │   └── goesmulticloudpipeline.py      # GOESPipelineOrchestrator
-│   └── utils/
-│       ├── __init__.py
-│       └── grid_utils.py                  # Longitude array construction, validation
-├── configs/
-│   ├── data/
-│   │   └── goesmulticloudnc.yaml
-│   ├── pipeline/
-│   │   └── goespipeline.yaml
-│   └── store/
-│       └── goesmulticloudzarr.yaml
-├── goesdatabuilder-docs/
-│   ├── configs/
-│   │   └── configuration-files.md
-│   ├── data/goes/
-│   │   ├── GOESMultiCloudObservation.md
-│   │   ├── GOESMetadataCatalog.md
-│   │   └── multicloudconstants.md
-│   ├── pipelines/
-│   │   └── GOESPipelineOrchestrator.md
-│   ├── regrid/
-│   │   └── GeostationaryRegridder.md
-│   ├── store/
-│   │   ├── ZarrStoreBuilder.md
-│   │   └── GOESZarrStore.md
-│   └── utils/
-│       └── grid_utils.md
-│
-├── pyproject.toml
-├── README.md
-└── LICENSE
-```
-
-## Configuration
-
-### Environment Variables
+Place the original NetCDF files in `data/scans/` or set `sources` in [configs/build.yaml](configs/build.yaml). Paths are relative to the recipe. The example builds all 16 band pairs under `output/goes/` and opens band 13. Choose the [bands, layout and codecs](goesdatabuilder-docs/configs/configuration.md) before starting.
 
 ```bash
-export GOES_DATA="/path/to/goes/netcdf/files"
-export WEIGHTS_PATH="/path/to/regridding/weights/cache"
-export OUTPUT_PATH="/path/to/output"
+python -m goesdatabuilder build configs/build.yaml
 ```
 
-### Configuration Files
+Review `output/goes/generations/first/prepared.json` for eligibility and exclusions. Keep the originals available. Publication verifies the stored observations against those files before switching the local reader to the new generation.
 
-The package uses three YAML configuration files:
-
-**Observation Config** (`configs/data/goesmulticloudnc.yaml`): File discovery (`file_dir`, `recursive`), xarray chunking (`chunk_size`), regridding parameters (target grid bounds/resolution, `reference_band`, `weights_dir`, `decimals`), and validation settings (`sample_size`, `sampling_type`).
-
-**Store Config** (`configs/store/goesmulticloudzarr.yaml`): Zarr V3 backend selection (`store.type`, `store.path`), compression presets under the `zarr` key (`default` for CMI arrays, `secondary` for coordinates/DQF, plus any custom presets), and GOES-specific metadata (`goes.orbital_slots`, `goes.bands`, `goes.band_metadata`, `goes.global_metadata`, `goes.processing`).
-
-**Pipeline Config** (`configs/pipeline/goespipeline.yaml`): Catalog settings (`output_dir`, `orbital_slot` filter, `scene_id` filter), Dask client options, batching/checkpointing parameters (`checkpoint_interval`, `continue_on_error`, `max_retries`), progress tracking, validation, and logging. Optional; the orchestrator uses sensible defaults without it.
-
-### Compression Preset Structure
-
-Presets are defined directly under the `zarr` key. Each preset specifies a three-stage codec pipeline (filter, serializer, compressor) plus array parameters:
-
-```yaml
-zarr:
-  zarr_format: 3
-  default:
-    compressor:
-      codec: 'zarr.codecs:BloscCodec'
-      kwargs:
-        cname: zstd
-        clevel: 5
-        shuffle: bitshuffle
-    serializer:
-      codec: null
-    filter:
-      codec: null
-    chunks: auto
-    shards: null
-    fill_value: null
-  secondary:
-    compressor:
-      codec: 'zarr.codecs:BloscCodec'
-      kwargs:
-        cname: zstd
-        clevel: 5
-        shuffle: bitshuffle
-    serializer:
-      codec: null
-    filter:
-      codec: null
-    chunks: auto
-    fill_value: null
+```bash
+python -m goesdatabuilder publish configs/build.yaml
 ```
 
-Codecs are specified as `'module:ClassName'` strings. Setting `codec: null` disables that stage. Coordinate arrays use `preset='secondary'` with chunk overrides to prevent 3D shard/chunk configs from being applied to 1D arrays.
+## Read a time series
 
-See [Configuration Documentation](goesdatabuilder-docs/configs/configuration-files.md) for full reference.
+This example uses GOES-East on 28 June 2024. Choose a slot, date and location covered by your files. Band 13 measures infrared brightness temperature in kelvin.
+
+```python
+from goesdatabuilder import load_recipe, select_geographic
+
+recipe = load_recipe("configs/build.yaml")
+day = slice("2024-06-28", "2024-06-28")
+with recipe.open(orbital_slot="GOES-East", time=day) as east:
+    print(east.time.values)
+    point = select_geographic(east, latitude=43.65, longitude=-79.38)
+    if point.attrs["selection_status"] == "selected":
+        print(point[["CMI_C13", "DQF_C13"]].compute())
+```
+
+The coordinates identify the selected native centre. Compare them with `query_latitude` and `query_longitude`. Compute lazy selections while the dataset is open.
 
 ## Documentation
 
-### Core Components
+| I want to… | Guide |
+|---|---|
+| Inspect files, export a catalogue or measure support | [Observation catalogue](goesdatabuilder-docs/observation_catalog.md) |
+| Choose an inventory, bands, compression or backend | [Configuration](goesdatabuilder-docs/configs/configuration.md) |
+| Build in Python, resume, publish or copy to a Zarr store | [Storage and verification](goesdatabuilder-docs/storage.md) |
+| Select points and regions, interpret flags or interpolate | [Geographic analysis](goesdatabuilder-docs/analysis.md) |
+| Make a map or look up a band combination | [Plotting](goesdatabuilder-docs/plotting.md) and [composites](goesdatabuilder-docs/composites.md) |
+| Move an older pipeline or read a geographic cube | [Migration and API map](goesdatabuilder-docs/migration.md) |
+| Check the implementation against original observations | [Testing](tests/README.md) |
 
-- [GOESPipelineOrchestrator](goesdatabuilder-docs/pipelines/GOESPipelineOrchestrator.md)
-- [GOESMultiCloudObservation](goesdatabuilder-docs/data/goes/GOESMultiCloudObservation.md)
-- [GeostationaryRegridder](goesdatabuilder-docs/regrid/GeostationaryRegridder.md)
-- [GOESZarrStore](goesdatabuilder-docs/store/GOESZarrStore.md)
+## Publication and credits
 
-### Supporting Components
+Mickell Als, Misha Schwartz, Yu-An Chen, Benjamin Lee, Oscar Yasunaga and Steve Easterbrook (2026). [*GOES-ABI Data Cube: Unifying Eight Years of Geostationary Satellite Observations*](https://github.com/freddy0218/ClimateInformatics2026/blob/main/Extended_Abstract/ID98_GOES-ABI%20Data%20Cube-%20Unifying%20Eight%20Years%20of%20Geostationary%20Satellite%20Observations.pdf). Climate Informatics 2026, extended abstract. [DOI 10.5281/zenodo.18991032](https://doi.org/10.5281/zenodo.18991032).
 
-- [GOESMetadataCatalog](goesdatabuilder-docs/data/goes/GOESMetadataCatalog.md)
-- [multicloudconstants](goesdatabuilder-docs/data/goes/multicloudconstants.md)
-- [ZarrStoreBuilder](goesdatabuilder-docs/store/ZarrStoreBuilder.md)
-- [grid_utils](goesdatabuilder-docs/utils/grid_utils.md)
-- [Configuration Files](goesdatabuilder-docs/configs/configuration-files.md)
+The published workflow resampled observations onto a latitude–longitude grid before storage. This version preserves the native grid and lets the analyst choose when to resample. Record the software revision, recipe and source identities alongside results produced with this version.
 
-## Troubleshooting
-
-### Memory
-
-Reduce xarray chunk sizes in the data config. Process in smaller batches via `pipeline.process_batch(start_idx=0, end_idx=100)`. Disable the Dask client if overhead is too high. Ensure spatial chunk dimensions are set to `-1` (full extent) for regridding.
-
-### Weight Computation
-
-If regridding weights are corrupted, delete the weights directory and reinitialize the regridder with `load_cached=False`. Check coverage with `regridder.coverage_fraction`. Weight directories should be per orbital slot (do not share GOES-East weights with GOES-West).
-
-### Shard/Chunk Errors
-
-If you see `ValueError: chunk_shape needs to be divisible by shard's inner chunk_shape`, a 3D shard config from the `default` preset is being applied to a 1D coordinate array. Check the `create_array` debug logs. Coordinate arrays should use `preset='secondary'` which has `shards: null`.
-
-### Mixed Orbital Slots
-
-If `initialize_observation` raises a `ConfigError` about the observed orbital slot not matching configured regions, your file list contains data from multiple satellites. Filter by orbital slot in the pipeline config:
-
-```yaml
-catalog:
-  orbital_slot: "GOES-East"
-```
-
-### File Discovery
-
-Rebuild the catalog with `pipeline.initialize_catalog(force_rebuild=True)`. Verify file counts via `len(catalog.observations)`.
-
-### Error Recovery
-
-```python
-# Save state on failure
-pipeline.save_checkpoint('./checkpoint.json')
-
-# Retry failed observations (max_retries enforced across calls)
-pipeline.retry_failed(show_progress=True)
-
-# Export failures for manual review
-pipeline.export_failed_indices('./failed_indices.json')
-
-# Resume from checkpoint (opens existing store, does not recreate)
-pipeline.resume_from_checkpoint(
-    checkpoint_path='./checkpoint.json',
-    store_path='./output/goes_data.zarr'
-)
-```
-
-### Diagnostics
-
-```python
-results = pipeline.validate_setup()
-state = pipeline.processing_state
-print(f"Success rate: {pipeline.success_rate:.1%}")
-print(f"Failed indices: {state['failed_indices']}")
-
-estimates = pipeline.estimate_output_size()
-print(f"Estimated: {estimates['compressed_gb']:.1f} GB compressed")
-
-pipeline.print_summary()
-```
-
-## License
-
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+The organisation of these guides builds on [Misha Schwartz’s documentation work](https://github.com/mickyals/goesdatabuilder/pull/11). GOESDataBuilder is distributed under the [MIT licence](LICENSE).

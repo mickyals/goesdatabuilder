@@ -1,0 +1,24 @@
+# Paths are relative to this file. Use a new generation for a changed inventory.
+root: ../output/goes
+generation: first
+sources: ../data/scans
+
+# To record known gaps, replace the sources line above with a mapping like this.
+# sources:
+#   scan-1: ../data/scans/first.nc
+#   missing-hour: null
+#   scan-2: ../data/scans/second.nc
+
+# Construction and retrieval are independent. Omit read_bands to open all built pairs.
+build_bands: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+read_bands: [13]
+# Build and verify locally. For a copy, name a caller-supplied Zarr Store or StorePath.
+backend: local
+
+# Science fields only. Dimensions follow [time, y, x]. Each slot owns its objects.
+encoding:
+  chunks: [1, 452, 452]
+  shards: null
+  filters: []
+  serializer: {name: bytes, endian: little}
+  compressors: [{name: zstd, level: 0, checksum: false}]

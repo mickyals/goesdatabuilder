@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "goesdatabuilder"
 version = "1.0.0"
-description = "A comprehensive Python package for processing GOES ABI L2+ data from raw NetCDF files to CF-compliant Zarr stores with full metadata management and regridding capabilities."
+description = "Preserve GOES ABI observations in native Zarr collections and select geographic regions through time with xarray."
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
@@ -34,6 +34,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Atmospheric Science",
     "Topic :: Scientific/Engineering :: Image Processing",
     "Topic :: Software Development :: Libraries :: Python Modules"
@@ -43,20 +44,16 @@ dependencies = [
     "xarray>=2026.1.0",
     "netcdf4~=1.7",
     "zarr[cast-value-rs]~=3.2",
-    "numcodecs~=0.16",
     "dask>=2026.1.2",
-    "fsspec>=2026.2.0",
-    "tqdm~=4.67",
     "pandas~=3.0",
-    "pyyaml~=6.0",
     "numpy~=2.4",
     "scipy~=1.17",
-    "jsonschema~=4.26",
     "matplotlib~=3.10",
     "cartopy~=0.25"
 ]
 
 [project.optional-dependencies]
+yaml = ["PyYAML>=6"]
 dev = [
     "ruff"
 ]
@@ -66,14 +63,12 @@ Homepage = "https://github.com/mickyals/goesdatabuilder"
 Documentation = "https://github.com/mickyals/goesdatabuilder/tree/main/goesdatabuilder-docs"
 Repository = "https://github.com/mickyals/goesdatabuilder.git"
 "Bug Tracker" = "https://github.com/mickyals/goesdatabuilder/issues"
-Changelog = "https://github.com/mickyals/goesdatabuilder/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["goesdatabuilder*"]
 exclude = ["goesdatabuilder-docs*"]
 
-[tool.setuptools.package-data]
-"goesdatabuilder.configs" = ["default.yaml", "config.schema.json"]
+namespaces = false
 
 [tool.ruff]
 line-length = 120
